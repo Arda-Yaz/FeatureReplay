@@ -1,0 +1,12 @@
+.bootstrap*
+.uv-bootstrap*
+.venv/
+.tools/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+*.egg-info/
+/artifacts/
+/data/

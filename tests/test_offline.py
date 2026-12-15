@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import hashlib
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from openpyxl import Workbook
+
+from feature_replay import data
+from feature_replay.contracts import DAY, Features, Order
+from feature_replay.offline import evaluate, historical
+
+
+def _archive(path: Path, rows: list[tuple[str, int | None, datetime, int, float]]) -> Path:
+    workbook_path = path / "Online Retail.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(("InvoiceNo", "CustomerID", "InvoiceDate", "Quantity", "UnitPrice"))
+    for row in rows:
+        sheet.append(row)
+    workbook.save(workbook_path)
+    archive_path = path / "online-retail.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.write(workbook_path, arcname=workbook_path.name)
+    return archive_path
+
+
+def test_normalize_and_cache_purchase_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_date = datetime(2011, 6, 1, 11)
+    archive = _archive(
+        tmp_path,
+        [
+            ("0123", 12345, local_date.replace(minute=1), 1, 1.002),
+            ("0123", 12345, local_date, 1, 1.003),
+            ("C124", 12345, local_date, -1, 1),
+            ("125", None, local_date, 1, 1),
+            ("126", 12345, local_date, 0, 1),
+            ("127", 12345, local_date, 1, 0),
+        ],
+    )
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    monkeypatch.setattr(data, "SOURCE_SHA256", checksum)
+    path, manifest = data.prepare(tmp_path, "no-delay")
+    orders = data.read_orders(path)
+    assert len(orders) == 1
+    assert orders[0] == Order("0123", "12345", 1_306_922_460, 1_306_922_460, 201)
+    assert manifest["source_sha256"] == checksum
+    assert manifest["raw_invoice_lines"] == 6
+    assert manifest["retained_lines"] == 2
+    assert manifest["multi_timestamp_invoices"] == 1
+    for counter in (
+        "missing_customer_lines",
+        "canceled_lines",
+        "nonpositive_quantity_lines",
+        "nonpositive_price_lines",
+    ):
+        assert manifest[counter] == 1
+    assert data.prepare(tmp_path, "no-delay") == (path, manifest)
+
+
+def test_conflicting_invoice_lines_fail(tmp_path: Path) -> None:
+    date = datetime(2011, 6, 1, 11)
+    archive = _archive(tmp_path, [("123", 12345, date, 1, 1), ("123", 23456, date, 1, 1)])
+    with pytest.raises(ValueError, match="Conflicting customer for invoice 123"):
+        data.normalize(archive)
+
+
+def test_corrupted_cached_source_fails_before_normalization(tmp_path: Path) -> None:
+    (tmp_path / "online-retail.zip").write_bytes(b"invalid data")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        data.prepare(tmp_path)
+
+
+def test_delay_is_deterministic_per_order_and_profile() -> None:
+    identifiers = [str(i) for i in range(200)]
+    default = {order: data.delay_seconds(order, "default", 42) for order in identifiers}
+    heavy_tail = {order: data.delay_seconds(order, "heavy-tail", 42) for order in identifiers}
+    assert default == {
+        order: data.delay_seconds(order, "default", 42) for order in reversed(identifiers)
+    }
+    assert default != {order: data.delay_seconds(order, "default", 17) for order in identifiers}
+    assert all(0 <= value <= 7 * DAY for value in default.values())
+    assert sum(value >= DAY for value in default.values()) < sum(
+        value >= DAY for value in heavy_tail.values()
+    )
+    assert all(data.delay_seconds(order, "no-delay", 42) == 0 for order in identifiers)
+
+
+def test_historical_enforces_both_clocks_and_window_bounds(tmp_path: Path) -> None:
+    path = tmp_path / "orders.parquet"
+    data.write_orders(path, [Order("delayed", "1", 10 * 3600, 12 * 3600, 210)])
+    before, at_arrival, week, month, unknown, duplicate = historical(
+        path,
+        [
+            ("1", 11 * 3600),
+            ("1", 12 * 3600),
+            ("1", 10 * 3600 + 7 * DAY),
+            ("1", 10 * 3600 + 30 * DAY),
+            ("2", 12 * 3600),
+            ("1", 11 * 3600),
+        ],
+    )
+    assert before.features == unknown.features == Features()
+    assert before == duplicate
+    assert at_arrival.features == Features(1, 210, 2 * 3600)
+    assert week.features == Features(0, 210, 7 * DAY)
+    assert month.features == Features(0, 0, 30 * DAY)
+
+
+def test_cohort_uses_known_history_and_daily_london_time(tmp_path: Path) -> None:
+    path = tmp_path / "orders.parquet"
+    first = int(datetime(2011, 2, 28, 11, tzinfo=data.LONDON).timestamp())
+    prediction = int(datetime(2011, 3, 30, 11, tzinfo=data.LONDON).timestamp())
+    data.write_orders(
+        path,
+        [
+            Order("start", "2", first, first, 10),
+            Order("known", "1", prediction - DAY, prediction - DAY, 20),
+            Order("late", "1", prediction - 3_600, prediction + 3_600, 30),
+            Order("late-only", "3", prediction - 3_600, prediction + 3_600, 40),
+            Order("future", "1", prediction + 1, prediction + 1, 50),
+        ],
+    )
+    rows = evaluate(path)
+    assert {row.as_of for row in rows} == {prediction}
+    assert {row.customer_id for row in rows} == {"1", "2"}
+    row = rows[0]
+    assert row.correct == Features(1, 20, DAY)
+    assert row.naive == Features(2, 50, 3_600)
+
+
+def test_empty_history_has_no_default_cohort(tmp_path: Path) -> None:
+    path = tmp_path / "empty.parquet"
+    data.write_orders(path, [])
+    assert evaluate(path) == []
+    assert historical(path, [("1", DAY)])[0].features == Features()

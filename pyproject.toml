@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "feature-replay"
+version = "0.1.0"
+description = "Replay customer features as they were known at prediction time."
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "duckdb>=1.4,<2",
+  "fastapi>=0.115,<1",
+  "httptools>=0.6,<1",
+  "httpx>=0.28,<1",
+  "openpyxl>=3.1,<4",
+  "redis>=6,<8",
+  "tzdata>=2025.2",
+  "uvicorn>=0.34,<1",
+]
+
+[dependency-groups]
+dev = [
+  "hypothesis>=6,<7",
+  "mypy>=1.15,<2",
+  "pytest>=8,<10",
+  "ruff>=0.11,<1",
+  "types-openpyxl>=3.1,<4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/feature_replay"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
