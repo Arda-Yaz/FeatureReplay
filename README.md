@@ -34,7 +34,20 @@ The default profile with seed 42 retained 397,884 of 541,909 invoice lines, prod
 
 The full local run had zero mismatches across all 344,654 Redis comparisons and 344 HTTP comparisons. The worker exited immediately before and immediately after an atomic order commit. It resumed to the same state as the clean replay. A separate replay with 1,854 extra duplicate deliveries reached that same state.
 
-On Windows 11 with Python 3.12, local Redis 5.0.14.1, and Uvicorn, 10,000 requests at concurrency 10 produced **17.824 ms p95**, 8.460 ms p50, and 66.892 ms p99, with zero HTTP errors. This measurement used localhost. The Compose configuration targets Redis 7.4 and has its own container-network benchmark.
+### Docker Compose verification
+
+Both full runs passed every correctness check with `redis:7.4-alpine` (Redis **7.4.12**). Each run matched all 344,654 Redis comparisons and 344 HTTP comparisons. The no-delay control produced zero affected rows. Worker recovery, duplicate replay, and historical stability passed. All 17 tests also passed against the Redis container.
+
+The API benchmark ran over the Compose network on an Ubuntu 24.04.5 VM with four vCPUs, Docker Engine 29.1.3, Docker Compose 2.40.3, and Python 3.12.16. Each run sent 500 warm-up requests and 10,000 measured requests at concurrency 10.
+
+| Compose run | p50 | p95 | p99 | HTTP errors | 20 ms p95 target |
+|---|---:|---:|---:|---:|---|
+| First run with an empty data cache | 5.417 ms | **26.350 ms** | 31.218 ms | 0 | Missed |
+| Repeat with prepared data cached | 7.295 ms | **12.227 ms** | 40.041 ms | 0 | Met |
+
+The data cache was prepared before timing HTTP requests in both runs. The earlier Windows localhost run with Redis 5.0.14.1 measured 17.824 ms p95.
+
+### Prediction cohort
 
 Predictions are evaluated daily at 11:00 Europe/London, after a 30-calendar-day warm-up. A customer enters the day's cohort when at least one order from the preceding rolling 30 days was already available. Both queries use the same cohort within each delay profile. Changing the profile can change cohort membership. A prediction counts as affected when one or more reported features differ.
 
