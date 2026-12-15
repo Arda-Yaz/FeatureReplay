@@ -47,6 +47,29 @@ The API benchmark ran over the Compose network on an Ubuntu 24.04.5 VM with four
 
 The data cache was prepared before timing HTTP requests in both runs. The earlier Windows localhost run with Redis 5.0.14.1 measured 17.824 ms p95.
 
+#### Repeatability
+
+The p95 exceeded 20 ms in 6 of 14 additional runs on the same four-vCPU VM. Each run used the original benchmark with 500 warm-up requests and 10,000 timed requests at concurrency 10. Each complete replay used a fresh Redis container. Fresh data preparation rebuilt Parquet from the verified source archive, while cached runs reused the prepared Parquet.
+
+| Repeated workload | p95 range | Runs over 20 ms |
+|---|---:|---:|
+| Full demo, rebuilt Parquet | 7.838–30.517 ms | 1 of 3 |
+| Full demo, cached Parquet | 7.818–20.394 ms | 1 of 3 |
+| Benchmark only, replay idle | 7.857–33.729 ms | 4 of 8 |
+
+All six full demos passed the correctness checks, and all 14 runs had zero HTTP errors. Four misses occurred with replay idle. One of the full runs that missed the target logged a Redis background snapshot. The other logged none. Redis reported zero AOF rewrites and zero delayed AOF fsyncs across the six full runs.
+
+Request traces placed the largest delay before FastAPI began handling the request in 1,497 of 1,502 requests above 20 ms. Finer tracing placed most of that pre-handler delay before HTTPX began writing request headers in 1,173 of 1,177 slow requests. The API's Redis round trip was at or below 0.936 ms at p95 in those traces. Slow pre-send requests persisted with benchmark-client garbage collection disabled.
+
+In a separate test, HTTPX 0.29.0 and httpcore 1.0.9 retried connection assignment in 1,530 of the 1,551 slow requests that used the shared pool. Giving each worker its own persistent connection kept concurrency at 10. None of the slow requests in that configuration retried connection assignment.
+
+| Diagnostic client setup | p95 across three runs | Runs over 20 ms |
+|---|---:|---:|
+| One shared pool | 7.787, 29.766, 30.199 ms | 2 of 3 |
+| One persistent connection per worker | 8.466, 7.823, 8.986 ms | 0 of 3 |
+
+The first Compose run recorded aggregate percentiles. Shared-client connection reassignment is the best-supported explanation for its 26.350 ms p95 based on the reproduced misses and the client comparison.
+
 ### Prediction cohort
 
 Predictions are evaluated daily at 11:00 Europe/London, after a 30-calendar-day warm-up. A customer enters the day's cohort when at least one order from the preceding rolling 30 days was already available. Both queries use the same cohort within each delay profile. Changing the profile can change cohort membership. A prediction counts as affected when one or more reported features differ.
@@ -93,7 +116,7 @@ uv run --locked python -m feature_replay.worker data/<history>.parquet \
   --namespace my-replay --as-of 2011-12-10T11:00:00Z --publish
 ```
 
-The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent, connection-reusing clients.
+The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers sharing a pool of up to 10 persistent HTTP connections.
 
 ## Development
 
