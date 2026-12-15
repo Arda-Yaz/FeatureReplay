@@ -1,0 +1,206 @@
+import asyncio
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from redis import Redis
+from redis.exceptions import ConnectionError, ResponseError
+
+from feature_replay.api import create_app
+from feature_replay.contracts import DAY, Features, Order, Snapshot
+from feature_replay.data import write_orders
+from feature_replay.offline import historical
+from feature_replay.online import Replay, ReplayUnavailable, Store
+
+
+@pytest.fixture
+def redis_client() -> Iterator[Redis]:
+    url = os.environ.get("FEATURE_REPLAY_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("set FEATURE_REPLAY_TEST_REDIS_URL to run Redis tests")
+    client = Redis.from_url(url)
+    client.ping()
+    yield client
+    client.close()
+
+
+@pytest.fixture
+def namespace(redis_client: Redis) -> Iterator[str]:
+    namespace = f"test-{uuid4().hex}"
+    yield namespace
+    keys = list(redis_client.scan_iter(match=f"feature-replay:{namespace}*:*"))
+    if keys:
+        redis_client.delete(*keys)
+
+
+def test_arrivals_and_idle_expiration(redis_client: Redis, namespace: str) -> None:
+    store = Store(redis_client, namespace)
+    orders = [
+        Order("late", "alice", 10 * 3600, 12 * 3600, 500),
+        Order("newer", "alice", 11 * 3600, 11 * 3600, 125),
+    ]
+    replay = Replay(store, orders)
+    replay.advance(11 * 3600)
+    assert store.read("alice") == Snapshot("alice", 11 * 3600, Features(1, 125, 0))
+    replay.advance(12 * 3600)
+    assert store.read("alice") == Snapshot("alice", 12 * 3600, Features(2, 625, 3600))
+    replay.advance(7 * DAY + 10 * 3600)
+    assert store.read("alice") == Snapshot(
+        "alice", 7 * DAY + 10 * 3600, Features(1, 625, 7 * DAY - 3600)
+    )
+    replay.advance(30 * DAY + 11 * 3600)
+    assert store.read("alice") == Snapshot("alice", 30 * DAY + 11 * 3600, Features(0, 0, 30 * DAY))
+
+
+def test_very_late_orders(redis_client: Redis, namespace: str) -> None:
+    store = Store(redis_client, namespace)
+    replay = Replay(
+        store, [Order("week", "alice", 0, 8 * DAY, 70), Order("month", "bob", 0, 31 * DAY, 400)]
+    )
+    replay.advance(8 * DAY)
+    assert store.read("alice") == Snapshot("alice", 8 * DAY, Features(0, 70, 8 * DAY))
+    replay.advance(31 * DAY)
+    assert store.read("bob") == Snapshot("bob", 31 * DAY, Features(0, 0, 31 * DAY))
+
+
+@pytest.mark.parametrize(("phase", "expected_offset"), [("before", 1), ("after", 2)])
+def test_unpublished_advance_resumes(
+    redis_client: Redis, namespace: str, phase: str, expected_offset: int
+) -> None:
+    store = Store(redis_client, namespace)
+    reference = Store(redis_client, f"{namespace}-ref")
+    orders = [Order("1", "alice", 0, 0, 1), Order("2", "alice", 0, 0, 2)]
+    replay = Replay(store, orders)
+    replay.advance(-1)
+
+    def interrupt(current_phase: str, offset: int) -> None:
+        if current_phase == phase and offset == 1:
+            raise RuntimeError("worker stopped")
+
+    with pytest.raises(RuntimeError, match="worker stopped"):
+        replay.advance(0, on_order=interrupt)
+    assert store.checkpoint() == expected_offset
+    assert store.read("alice") is None
+    with pytest.raises(ReplayUnavailable):
+        store.read_many(["alice"])
+    Replay(store, orders).advance(42)
+    Replay(reference, orders).advance(42)
+    assert store.read("alice") == Snapshot("alice", 42, Features(2, 3, 42))
+    assert store.digest() == reference.digest()
+
+
+def test_duplicates_and_namespace_binding(redis_client: Redis, namespace: str) -> None:
+    clean, duplicates, conflict = (
+        Store(redis_client, f"{namespace}-{suffix}") for suffix in ("clean", "dupe", "conflict")
+    )
+    order = Order("1", "alice", 1, 1, 20)
+    Replay(clean, [order]).advance(10)
+    Replay(duplicates, [order, order]).advance(10)
+    assert clean.digest() == duplicates.digest()
+    with pytest.raises(ValueError, match="different stream"):
+        Replay(clean, [order, order])
+    with pytest.raises(ResponseError, match="conflicting duplicate"):
+        Replay(conflict, [order, Order("1", "alice", 1, 1, 21)]).advance(10)
+    assert conflict.checkpoint() == 1
+    assert conflict.read("alice") is None
+
+
+def test_http_snapshot(redis_client: Redis, namespace: str) -> None:
+    store = Store(redis_client, namespace)
+    app = create_app(store)
+    assert _get_customer(app, "alice").status_code == 503
+    Replay(store, [Order("1", "alice", 0, 1, 20)]).advance(1)
+    response = _get_customer(app, "alice")
+    assert response.status_code == 200
+    assert response.json() == {
+        "customer_id": "alice",
+        "as_of": "1970-01-01T00:00:01Z",
+        "features": {"orders_7d": 1, "spend_30d_pence": 20, "seconds_since_last_order": 1},
+    }
+    assert _get_customer(app, "missing").json()["features"] == {
+        "orders_7d": 0,
+        "spend_30d_pence": 0,
+        "seconds_since_last_order": None,
+    }
+
+
+def test_http_reports_redis_connection_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(Redis(), "offline-test")
+
+    def unavailable(customer_id: str) -> Snapshot | None:
+        raise ConnectionError("Redis offline")
+
+    monkeypatch.setattr(store, "read", unavailable)
+    assert _get_customer(create_app(store), "alice").status_code == 503
+
+
+def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:
+    async def request() -> httpx.Response:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return await client.get(f"/v1/customers/{customer_id}/features")
+
+    return asyncio.run(request())
+
+
+def _reference(orders: list[Order], customer_id: str, as_of: int) -> Snapshot:
+    known = [
+        order
+        for order in orders
+        if order.customer_id == customer_id and order.available_at <= as_of
+    ]
+    latest = max((order.event_time for order in known), default=None)
+    features = Features(
+        orders_7d=sum(as_of - order.event_time < 7 * DAY for order in known),
+        spend_30d_pence=sum(
+            order.amount_pence for order in known if as_of - order.event_time < 30 * DAY
+        ),
+        seconds_since_last_order=None if latest is None else as_of - latest,
+    )
+    return Snapshot(customer_id, as_of, features)
+
+
+@settings(
+    max_examples=20, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    events=st.lists(
+        st.tuples(
+            st.sampled_from(["alice", "bob"]),
+            st.integers(0, 40),
+            st.integers(0, 35),
+            st.integers(1, 200_000),
+        ),
+        max_size=40,
+    )
+)
+def test_generated_histories_match_sql_and_reference(
+    redis_client: Redis, namespace: str, tmp_path: Path, events: list[tuple[str, int, int, int]]
+) -> None:
+    # Each generated history has its own keys and file inside the reusable test resources.
+    example = uuid4().hex
+    path = tmp_path / f"{example}.parquet"
+    orders = [
+        Order(str(i), customer_id, event_day * DAY, (event_day + delay) * DAY, amount)
+        for i, (customer_id, event_day, delay, amount) in enumerate(events)
+    ]
+    write_orders(path, orders)
+    times = [0, 7 * DAY, 30 * DAY, 40 * DAY, 80 * DAY]
+    customers = ["alice", "bob", "unknown"]
+    requests = [(customer_id, at) for at in times for customer_id in customers]
+    expected = [_reference(orders, customer_id, at) for customer_id, at in requests]
+    assert historical(path, requests) == expected
+    store = Store(redis_client, f"{namespace}-{example}")
+    replay = Replay(store, [*orders, *orders[::3]])
+    served = []
+    for as_of in times:
+        replay.advance(as_of)
+        served.extend(store.read_many(customers))
+    assert served == expected
