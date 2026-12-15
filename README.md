@@ -1,0 +1,97 @@
+# FeatureReplay
+
+An order is placed at 10:00 and arrives in the feature store at 12:00. At 11:00, an event-time-only training query counts one order in the customer's last seven days. A query that also checks when the order became available counts zero. At 12:00, both count one.
+
+FeatureReplay measures this kind of training leakage on real invoices with simulated arrival delays. DuckDB reproduces what could have been known at a prediction time. An independent Redis worker materializes the same three features and FastAPI serves them.
+
+## Run the demo
+
+With Docker Compose and port 8000 available, run from the repository root.
+
+```sh
+docker compose run --build --rm demo
+```
+
+The first run downloads the UCI archive and checks its SHA-256. Later runs reuse the archive and prepared Parquet files in `data/`. During replay the demo checks every prediction against Redis and checks one customer per prediction time through HTTP. It then interrupts the worker, injects duplicate orders, checks that late arrivals leave earlier predictions intact, and benchmarks the live endpoint. Any failed correctness check or HTTP errors cause a nonzero exit. A p95 above 20 ms is a performance warning.
+
+Pass `--profile heavy-tail` after `demo` to increase the frequency of long delays, or `--seed 123` to reproduce a different delay assignment. Use one demo process per Compose project because it publishes to the project's shared API.
+
+After a successful run, the API remains available at [localhost:8000/docs](http://localhost:8000/docs).
+
+```sh
+curl http://localhost:8000/v1/customers/17850/features
+docker compose down
+```
+
+## Measured leakage
+
+The default profile with seed 42 retained 397,884 of 541,909 invoice lines, producing 18,532 orders from 4,338 customers.
+
+| Experiment | Predictions | Affected | Rate |
+|---|---:|---:|---:|
+| Default delays | 344,654 | 1,035 | 0.3003% |
+| Zero-delay control | 345,786 | 0 | 0% |
+
+The full local run had zero mismatches across all 344,654 Redis comparisons and 344 HTTP comparisons. The worker exited immediately before and immediately after an atomic order commit. It resumed to the same state as the clean replay. A separate replay with 1,854 extra duplicate deliveries reached that same state.
+
+On Windows 11 with Python 3.12, local Redis 5.0.14.1, and Uvicorn, 10,000 requests at concurrency 10 produced **17.824 ms p95**, 8.460 ms p50, and 66.892 ms p99, with zero HTTP errors. This measurement used localhost. The Compose configuration targets Redis 7.4 and has its own container-network benchmark.
+
+Predictions are evaluated daily at 11:00 Europe/London, after a 30-calendar-day warm-up. A customer enters the day's cohort when at least one order from the preceding rolling 30 days was already available. Both queries use the same cohort within each delay profile. Changing the profile can change cohort membership. A prediction counts as affected when one or more reported features differ.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UCI[UCI invoices] --> Prepare[Normalize and assign arrival times]
+    Prepare --> Parquet[(Order history in Parquet)]
+    Parquet --> DuckDB[DuckDB historical queries]
+    Parquet --> Worker[Replay worker]
+    Worker --> Redis[(Redis)]
+    Redis --> API[FastAPI]
+    DuckDB --> Verify[Compare predictions]
+    API --> Verify
+    Redis --> Verify
+```
+
+## Time and serving contract
+
+The source workbook contains lines, which are grouped by invoice after filtering lines with missing customer IDs, cancellations, nonpositive quantities, and nonpositive prices. For the 30 retained invoices with differing line timestamps, the final line determines the order time. The purchase total is rounded once to integer GBP pence. Timestamps are interpreted in Europe/London and stored in UTC.
+
+The default arrival simulation uses four delay bands with probabilities of 70%, 20%, 8%, and 2%. The bands start at 0, 5 minutes, 2 hours, and 24 hours and end at 5 minutes, 2 hours, 24 hours, and 7 days, respectively. The first three bands exclude their upper boundary. A hash of the invoice ID and seed makes the delay independent of input line order. The delay distribution is simulated.
+
+An order must satisfy both `event_time <= as_of` and `available_at <= as_of`. A day in a feature window is 86,400 seconds.
+
+| Response field | Definition | Empty history |
+|---|---|---:|
+| `orders_7d` | Order count in `(as_of - 7d, as_of]` | 0 |
+| `spend_30d_pence` | Gross purchase total in `(as_of - 30d, as_of]` | 0 |
+| `seconds_since_last_order` | Seconds since the latest eligible order's event time | `null` |
+
+`GET /v1/customers/{customer_id}/features` returns the customer ID, the published replay clock as `as_of`, and the three fields in `features`. A customer without history receives HTTP 200 with the empty values. The API returns 503 while replay is initializing, applying a clock advance, or unable to reach Redis.
+
+## Replay and recovery
+
+The worker sorts the immutable Parquet history by arrival time and order ID. It expires rolling-window contributions by event time, including when there are no new orders. Each Redis Lua update records the event, deduplicates by order ID, and advances the input checkpoint atomically. The worker publishes the clock after processing all eligible arrivals and expirations. A worker restart resumes a pending clock advance at the recorded offset. A different input history requires a fresh namespace. Redis uses an append-only file in a named volume, and an empty store can be rebuilt from Parquet.
+
+With Redis available, you can advance an existing Parquet history independently of the demo. Use the same file and namespace for subsequent forward advances or retries. Add `--publish` to route the live API to that namespace after the advance completes.
+
+```sh
+uv run --locked python -m feature_replay.worker data/<history>.parquet \
+  --namespace my-replay --as-of 2011-12-10T11:00:00Z --publish
+```
+
+The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent, connection-reusing clients.
+
+## Development
+
+Use Python 3.12 and uv. The integration suite requires a local Redis server. It uses isolated keys and does not flush the database.
+
+```sh
+uv sync --locked --python 3.12
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy src
+FEATURE_REPLAY_TEST_REDIS_URL=redis://127.0.0.1:6379/0 uv run --locked pytest
+```
+
+The code is MIT-licensed. The data is from Daqing Chen's *Online Retail* (2015), DOI `10.24432/C5BW33`, licensed CC BY 4.0. The use of event and availability timestamps follows the point-in-time retrieval model described by Feast. [UCI Online Retail](https://archive.ics.uci.edu/dataset/352/online%2Bretail), [Feast point-in-time joins](https://docs.feast.dev/getting-started/concepts/point-in-time-joins).
