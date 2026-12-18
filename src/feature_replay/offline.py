@@ -23,12 +23,17 @@ def _load_orders(db: duckdb.DuckDBPyConnection, path: Path) -> None:
     db.execute(
         """
         CREATE TEMP TABLE orders AS
-        SELECT customer_id, epoch(event_time)::BIGINT AS event_time,
+        SELECT DISTINCT order_id, customer_id, epoch(event_time)::BIGINT AS event_time,
                epoch(available_at)::BIGINT AS available_at, amount_pence
         FROM read_parquet(?)
         """,
         [str(path)],
     )
+    conflict = db.execute(
+        "SELECT order_id FROM orders GROUP BY order_id HAVING count(*) > 1 LIMIT 1"
+    ).fetchone()
+    if conflict is not None:
+        raise ValueError(f"conflicting duplicate order {conflict[0]}")
 
 
 def _feature_columns(visibility: str) -> str:

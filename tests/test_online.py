@@ -10,11 +10,11 @@ from fastapi import FastAPI
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from redis import Redis
-from redis.exceptions import ConnectionError, ResponseError
+from redis.exceptions import ConnectionError
 
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
-from feature_replay.data import write_orders
+from feature_replay.data import read_orders, write_orders
 from feature_replay.offline import historical
 from feature_replay.online import Replay, ReplayUnavailable, Store
 
@@ -95,20 +95,27 @@ def test_unpublished_advance_resumes(
     assert store.digest() == reference.digest()
 
 
-def test_duplicates_and_namespace_binding(redis_client: Redis, namespace: str) -> None:
+def test_duplicates_and_namespace_binding(
+    redis_client: Redis, namespace: str, tmp_path: Path
+) -> None:
     clean, duplicates, conflict = (
         Store(redis_client, f"{namespace}-{suffix}") for suffix in ("clean", "dupe", "conflict")
     )
     order = Order("1", "alice", 1, 1, 20)
     Replay(clean, [order]).advance(10)
-    Replay(duplicates, [order, order]).advance(10)
+    path = tmp_path / "duplicates.parquet"
+    write_orders(path, [order, order])
+    Replay(duplicates, read_orders(path)).advance(10)
     assert clean.digest() == duplicates.digest()
+    assert duplicates.checkpoint() == 2
+    assert duplicates.read("alice") == historical(path, [("alice", 10)])[0]
     with pytest.raises(ValueError, match="different stream"):
         Replay(clean, [order, order])
-    with pytest.raises(ResponseError, match="conflicting duplicate"):
-        Replay(conflict, [order, Order("1", "alice", 1, 1, 21)]).advance(10)
-    assert conflict.checkpoint() == 1
-    assert conflict.read("alice") is None
+    with pytest.raises(ValueError, match="conflicting duplicate order 1"):
+        Replay(conflict, [order, Order("1", "alice", 1, 5, 20)])
+    assert not list(redis_client.scan_iter(match=f"feature-replay:{namespace}-conflict:*"))
+    Replay(conflict, [order]).advance(10)
+    assert conflict.digest() == clean.digest()
 
 
 def test_http_snapshot(redis_client: Redis, namespace: str) -> None:

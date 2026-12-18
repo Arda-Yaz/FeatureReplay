@@ -139,3 +139,34 @@ def test_empty_history_has_no_default_cohort(tmp_path: Path) -> None:
     data.write_orders(path, [])
     assert evaluate(path) == []
     assert historical(path, [("1", DAY)])[0].features == Features()
+
+
+def test_duplicate_deliveries_count_once_per_id(tmp_path: Path) -> None:
+    path = tmp_path / "orders.parquet"
+    first = int(datetime(2011, 1, 1, 0, tzinfo=data.LONDON).timestamp())
+    at = first + 30 * DAY + 11 * 3600
+    order = Order("A", "alice", at, at, 500)
+    other = Order("B", "alice", at, at, 500)
+    data.write_orders(path, [Order("start", "bob", first, first, 1), order, other, order])
+    expected = Features(2, 1000, 0)
+    assert historical(path, [("alice", at)])[0].features == expected
+    (row,) = evaluate(path)
+    assert row.correct == row.naive == expected
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        Order("A", "bob", 1, 2, 500),
+        Order("A", "alice", 0, 2, 500),
+        Order("A", "alice", 1, 3, 500),
+        Order("A", "alice", 1, 2, 501),
+    ],
+)
+def test_conflicting_order_id_rejected_offline(tmp_path: Path, conflict: Order) -> None:
+    path = tmp_path / "orders.parquet"
+    data.write_orders(path, [Order("A", "alice", 1, 2, 500), conflict])
+    with pytest.raises(ValueError, match="conflicting duplicate order A"):
+        historical(path, [("alice", 1)])
+    with pytest.raises(ValueError, match="conflicting duplicate order A"):
+        evaluate(path)

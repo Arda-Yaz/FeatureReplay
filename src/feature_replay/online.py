@@ -228,7 +228,10 @@ class Replay:
         self._arrivals = [order.available_at for order in self.orders]
         self._payloads = [_payload(order) for order in self.orders]
         stream = hashlib.sha256(str(FEATURE_VERSION).encode("utf-8"))
+        seen: dict[str, str] = {}
         for order, payload in zip(self.orders, self._payloads, strict=True):
+            if seen.setdefault(order.order_id, payload) != payload:
+                raise ValueError(f"conflicting duplicate order {order.order_id}")
             stream.update(b"\n")
             stream.update(json.dumps([order.order_id, payload]).encode("utf-8"))
         try:
