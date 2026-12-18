@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import sys
 from collections.abc import Sequence
 from dataclasses import astuple
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 from uuid import uuid4
 
@@ -36,6 +38,14 @@ from .verification import (
 REDIS_URL = "redis://127.0.0.1:6379/0"
 API_URL = "http://127.0.0.1:8000"
 P95_TARGET_MS = 20
+ARTIFACT_FILES = (
+    "report.json",
+    "benchmark.json",
+    "manifest.json",
+    "leakage_examples.csv",
+    "parity_mismatches.csv",
+    "predictions.csv.gz",
+)
 
 
 def git_sha() -> str | None:
@@ -131,18 +141,49 @@ def _clear_namespace(client: Redis, namespace: str) -> None:
         client.delete(*keys)
 
 
+def _publish_artifacts(root: Path, output: Path) -> None:
+    # Stage all copies before replacing any of the existing top-level files.
+    with TemporaryDirectory(dir=root) as temporary:
+        stage = Path(temporary)
+        previous = stage / "previous"
+        previous.mkdir()
+        for name in ARTIFACT_FILES:
+            shutil.copyfile(output / name, stage / name)
+            if (root / name).exists():
+                shutil.copyfile(root / name, previous / name)
+        marker = stage / "latest-success.txt"
+        marker.write_text(output.relative_to(root).as_posix() + "\n", encoding="utf-8")
+        replaced = []
+        try:
+            for name in ARTIFACT_FILES:
+                (stage / name).replace(root / name)
+                replaced.append(name)
+            marker.replace(root / marker.name)
+        except (OSError, KeyboardInterrupt):
+            for name in reversed(replaced):
+                if (previous / name).exists():
+                    (previous / name).replace(root / name)
+                else:
+                    (root / name).unlink()
+            raise
+
+
 def run(args: argparse.Namespace) -> int:
-    output = args.artifacts
-    output.mkdir(parents=True, exist_ok=True)
-    for name in (
-        "report.json",
-        "benchmark.json",
-        "manifest.json",
-        "leakage_examples.csv",
-        "parity_mismatches.csv",
-        "predictions.csv.gz",
-    ):
-        (output / name).unlink(missing_ok=True)
+    root: Path = args.artifacts
+    output = root / "runs" / uuid4().hex
+    output.mkdir(parents=True)
+    print(f"Run artifacts: {output}", flush=True)
+    try:
+        result = _run_experiment(args, output)
+        if result == 0:
+            _publish_artifacts(root, output)
+        return result
+    except (Exception, KeyboardInterrupt) as error:
+        write_json(output / "error.json", {"type": type(error).__name__, "message": str(error)})
+        raise
+
+
+def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     print("Preparing UCI Online Retail and evaluating historical features…", flush=True)
     path, metadata = prepare(args.data, args.profile, args.seed)
     control_path, _ = prepare(args.data, "no-delay", args.seed)

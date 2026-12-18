@@ -116,7 +116,9 @@ uv run --locked python -m feature_replay.worker data/<history>.parquet \
   --namespace my-replay --as-of 2011-12-10T11:00:00Z --publish
 ```
 
-The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers sharing a pool of up to 10 persistent HTTP connections.
+Each demo prints its output directory under `artifacts/runs/<id>/`. A failed check leaves its report and diagnostics there. An exception leaves any completed files and an `error.json` with the reason. After a successful run, `artifacts/latest-success.txt` contains the relative path to that run. Read the marker once and use that directory when you need several files from the same run.
+
+The latest successful files are also available at their original paths. The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers sharing a pool of up to 10 persistent HTTP connections.
 
 ## Development
 
