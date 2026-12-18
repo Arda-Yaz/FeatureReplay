@@ -74,6 +74,8 @@ The first Compose run recorded aggregate percentiles. Shared-client connection r
 
 Predictions are evaluated daily at 11:00 Europe/London, after a 30-calendar-day warm-up. A customer enters the day's cohort when at least one order from the preceding rolling 30 days was already available. Both queries use the same cohort within each delay profile. Changing the profile can change cohort membership. A prediction counts as affected when one or more reported features differ.
 
+The demo prints the cohort overlap and saves it under `leakage.cohort_overlap` in `report.json`. Each prediction is identified by customer ID and prediction time. For the default profile with seed 42, 344,654 predictions appear in both cohorts (`shared`), 0 appear only in the selected profile (`profile_only`), and 1,132 appear only in the no-delay control (`control_only`). Each leakage rate uses its own cohort total.
+
 ## Architecture
 
 ```mermaid

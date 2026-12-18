@@ -27,6 +27,7 @@ from .offline import Comparison, evaluate, historical
 from .online import ACTIVE_NAMESPACE_KEY, Replay, Store
 from .verification import (
     FEATURES,
+    cohort_overlap,
     crash_worker,
     export_predictions,
     iso,
@@ -202,7 +203,9 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     control_rows = rows if args.profile == "no-delay" else evaluate(control_path)
     leakage_result, examples = leakage(rows)
     control_result, _ = leakage(control_rows)
+    overlap = cohort_overlap(rows, control_rows)
     del control_rows
+    leakage_result["cohort_overlap"] = overlap
     leakage_result["no_delay_control"] = control_result
     export_predictions(
         output / "predictions.csv.gz",
@@ -287,6 +290,10 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         for name, values in leakage_result["features"].items():
             print(f"  {name:<26}{values['rate']:.3%}")
         print(f"No-delay control            {control_result['leakage_rate']:.3%}")
+        print(
+            f"Prediction cohort overlap   {overlap['shared']:,} shared, "
+            f"{overlap['profile_only']:,} profile only, {overlap['control_only']:,} control only"
+        )
         print(f"Offline/online parity       {parity_result['match_rate']:.3%}")
         print(f"HTTP mismatches             {parity_result['http_mismatches']:,}")
         print(f"Final snapshot matches      {final_matches}")

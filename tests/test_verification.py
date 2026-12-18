@@ -9,7 +9,21 @@ from feature_replay.contracts import Features, Order
 from feature_replay.data import write_orders
 from feature_replay.offline import Comparison
 from feature_replay.online import Replay, Store
-from feature_replay.verification import leakage, recovery, verify_late_arrival
+from feature_replay.verification import cohort_overlap, leakage, recovery, verify_late_arrival
+
+
+def test_cohort_overlap_matches_customer_and_time_independently_of_features() -> None:
+    empty = Features()
+    known = Features(1, 25, 50)
+    profile = [Comparison("a", 100, known, known), Comparison("a", 200, known, known)]
+    control = [
+        Comparison("b", 100, empty, empty),
+        Comparison("a", 300, known, known),
+        Comparison("a", 100, empty, known),
+    ]
+    assert cohort_overlap(profile, control) == {"shared": 1, "profile_only": 1, "control_only": 2}
+    assert cohort_overlap(control, control) == {"shared": 3, "profile_only": 0, "control_only": 0}
+    assert cohort_overlap([], control) == {"shared": 0, "profile_only": 0, "control_only": 3}
 
 
 def test_leakage_counts_rows_once_and_tracks_each_feature() -> None:

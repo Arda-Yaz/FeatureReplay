@@ -28,6 +28,17 @@ def iso(as_of: int) -> str:
     return datetime.fromtimestamp(as_of, UTC).isoformat().replace("+00:00", "Z")
 
 
+def cohort_overlap(profile: Sequence[Comparison], control: Sequence[Comparison]) -> dict[str, int]:
+    """Compare the unique customer and prediction-time pairs emitted by evaluate()."""
+    profile_keys = {(row.customer_id, row.as_of) for row in profile}
+    shared = sum((row.customer_id, row.as_of) in profile_keys for row in control)
+    return {
+        "shared": shared,
+        "profile_only": len(profile) - shared,
+        "control_only": len(control) - shared,
+    }
+
+
 def leakage(rows: Sequence[Comparison]) -> tuple[dict[str, Any], list[Comparison]]:
     counts = dict.fromkeys(FEATURES, 0)
     differences = dict.fromkeys(FEATURES[:2], 0)
