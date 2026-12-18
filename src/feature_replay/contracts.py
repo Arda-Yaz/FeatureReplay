@@ -17,6 +17,10 @@ class Order:
             raise ValueError("An order cannot arrive before it occurred")
         if self.amount_pence < 0:
             raise ValueError(f"negative purchase amount for order {self.order_id}")
+        if self.amount_pence > 2**63 - 1:
+            raise ValueError(
+                f"purchase amount exceeds signed 64-bit pence for order {self.order_id}"
+            )
 
     @property
     def delay_seconds(self) -> int:

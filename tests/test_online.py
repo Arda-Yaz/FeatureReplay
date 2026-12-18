@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from redis import Redis
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, ResponseError
 
 from feature_replay import api
 from feature_replay.api import create_app
@@ -77,6 +77,39 @@ def test_zero_pence_purchase_expires(redis_client: Redis, namespace: str) -> Non
     assert store.read("alice") == Snapshot("alice", 30 * DAY - 1, Features(0, 500, 30 * DAY - 1))
     replay.advance(30 * DAY)
     assert store.read("alice") == Snapshot("alice", 30 * DAY, Features(0, 0, 30 * DAY))
+
+
+def test_spend_overflow_leaves_order_unapplied(redis_client: Redis, namespace: str) -> None:
+    maximum = 2**63 - 1
+    store = Store(redis_client, namespace)
+    orders = [
+        Order("first", "alice", 10, 10, maximum - 1),
+        Order("limit", "alice", 11, 11, 1),
+        Order("overflow", "alice", 12, 12, 1),
+    ]
+    replay = Replay(store, orders)
+    replay.advance(11)
+    assert store.read("alice") == Snapshot("alice", 11, Features(2, maximum, 0))
+
+    prefix = f"feature-replay:{namespace}:"
+    meta_key = f"{prefix}meta"
+    previous_meta = redis_client.hgetall(meta_key)
+
+    def feature_state() -> dict[bytes, bytes | None]:
+        return {
+            key: redis_client.dump(key)
+            for key in redis_client.scan_iter(match=f"{prefix}*")
+            if key != meta_key.encode()
+        }
+
+    before = feature_state()
+    for _ in range(3):
+        with pytest.raises(ResponseError, match="overflow"):
+            Replay(store, orders).advance(12)
+        assert store.checkpoint() == 2
+        assert redis_client.hgetall(meta_key) == {**previous_meta, b"pending": b"12"}
+        assert feature_state() == before
+        assert store.read("alice") is None
 
 
 @pytest.mark.parametrize(("phase", "expected_offset"), [("before", 1), ("after", 2)])

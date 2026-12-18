@@ -54,6 +54,12 @@ if seen then
         return redis.error_reply('conflicting duplicate order ' .. id)
     end
 else
+    local in_spend_window = tonumber(ARGV[9]) > tonumber(target)
+    -- Redis does not roll back Lua writes. Check the spend by incrementing it first.
+    -- HINCRBY handles the exact integer amount and leaves the hash unchanged on overflow.
+    if in_spend_window then
+        redis.call('HINCRBY', KEYS[3], customer, amount)
+    end
     local last = redis.call('HGET', KEYS[4], customer)
     if not last or tonumber(event) > tonumber(last) then
         redis.call('HSET', KEYS[4], customer, event)
@@ -62,8 +68,7 @@ else
         redis.call('HINCRBY', KEYS[2], customer, 1)
         redis.call('ZADD', KEYS[6], ARGV[8], id)
     end
-    if tonumber(ARGV[9]) > tonumber(target) then
-        redis.call('HINCRBY', KEYS[3], customer, amount)
+    if in_spend_window then
         redis.call('ZADD', KEYS[7], ARGV[9], id)
     end
     redis.call('HSET', KEYS[5], id, payload)

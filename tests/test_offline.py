@@ -193,3 +193,8 @@ def test_negative_purchase_rejected_at_both_input_boundaries(tmp_path: Path) -> 
         historical(path, [("alice", -1)])
     with pytest.raises(ValueError, match="negative purchase amount for order refund"):
         evaluate(path)
+
+
+def test_order_amount_must_fit_signed_64_bit_pence() -> None:
+    with pytest.raises(ValueError, match="exceeds signed 64-bit pence for order oversized"):
+        Order("oversized", "alice", 0, 0, 2**63)
