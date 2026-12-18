@@ -101,7 +101,7 @@ flowchart LR
 
 ## Time and serving contract
 
-The source workbook contains lines, which are grouped by invoice after filtering lines with missing customer IDs, cancellations, nonpositive quantities, and nonpositive prices. For the 30 retained invoices with differing line timestamps, the final line determines the order time. The purchase total is rounded once to integer GBP pence. Timestamps are interpreted in Europe/London and stored in UTC.
+The source workbook contains lines, which are grouped by invoice after filtering lines with missing customer IDs, cancellations, nonpositive quantities, and nonpositive prices. For the 30 retained invoices with differing line timestamps, the final line determines the order time. The purchase total is rounded once to integer GBP pence. Order histories can contain zero-pence purchases. Negative amounts are rejected before historical evaluation or replay. Timestamps are interpreted in Europe/London and stored in UTC.
 
 The default arrival simulation uses four delay bands with probabilities of 70%, 20%, 8%, and 2%. The bands start at 0, 5 minutes, 2 hours, and 24 hours and end at 5 minutes, 2 hours, 24 hours, and 7 days, respectively. The first three bands exclude their upper boundary. A hash of the invoice ID and seed makes the delay independent of input line order. The delay distribution is simulated.
 

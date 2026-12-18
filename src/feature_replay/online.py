@@ -80,7 +80,7 @@ local function expire(windows, features, count_only)
     for _, id in ipairs(ids) do
         local order = cjson.decode(redis.call('HGET', KEYS[5], id))
         local customer = order[1]
-        local decrement = count_only and '-1' or '-' .. order[4]
+        local decrement = count_only and '-1' or (order[4] == '0' and '0' or '-' .. order[4])
         if redis.call('HINCRBY', features, customer, decrement) == 0 then
             redis.call('HDEL', features, customer)
         end

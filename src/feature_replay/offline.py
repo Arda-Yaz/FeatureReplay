@@ -29,6 +29,9 @@ def _load_orders(db: duckdb.DuckDBPyConnection, path: Path) -> None:
         """,
         [str(path)],
     )
+    negative = db.execute("SELECT order_id FROM orders WHERE amount_pence < 0 LIMIT 1").fetchone()
+    if negative is not None:
+        raise ValueError(f"negative purchase amount for order {negative[0]}")
     conflict = db.execute(
         "SELECT order_id FROM orders GROUP BY order_id HAVING count(*) > 1 LIMIT 1"
     ).fetchone()

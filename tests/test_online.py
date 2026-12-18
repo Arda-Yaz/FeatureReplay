@@ -70,6 +70,15 @@ def test_very_late_orders(redis_client: Redis, namespace: str) -> None:
     assert store.read("bob") == Snapshot("bob", 31 * DAY, Features(0, 0, 31 * DAY))
 
 
+def test_zero_pence_purchase_expires(redis_client: Redis, namespace: str) -> None:
+    store = Store(redis_client, namespace)
+    replay = Replay(store, [Order("zero", "alice", 0, 0, 0), Order("paid", "alice", 0, 0, 500)])
+    replay.advance(30 * DAY - 1)
+    assert store.read("alice") == Snapshot("alice", 30 * DAY - 1, Features(0, 500, 30 * DAY - 1))
+    replay.advance(30 * DAY)
+    assert store.read("alice") == Snapshot("alice", 30 * DAY, Features(0, 0, 30 * DAY))
+
+
 @pytest.mark.parametrize(("phase", "expected_offset"), [("before", 1), ("after", 2)])
 def test_unpublished_advance_resumes(
     redis_client: Redis, namespace: str, phase: str, expected_offset: int

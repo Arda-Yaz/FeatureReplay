@@ -15,6 +15,8 @@ class Order:
     def __post_init__(self) -> None:
         if self.available_at < self.event_time:
             raise ValueError("An order cannot arrive before it occurred")
+        if self.amount_pence < 0:
+            raise ValueError(f"negative purchase amount for order {self.order_id}")
 
     @property
     def delay_seconds(self) -> int:

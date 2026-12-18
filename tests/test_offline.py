@@ -5,6 +5,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+import duckdb
 import pytest
 from openpyxl import Workbook
 
@@ -169,4 +170,26 @@ def test_conflicting_order_id_rejected_offline(tmp_path: Path, conflict: Order) 
     with pytest.raises(ValueError, match="conflicting duplicate order A"):
         historical(path, [("alice", 1)])
     with pytest.raises(ValueError, match="conflicting duplicate order A"):
+        evaluate(path)
+
+
+def test_negative_purchase_rejected_at_both_input_boundaries(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="negative purchase amount for order refund"):
+        Order("refund", "alice", 0, 0, -500)
+
+    path = tmp_path / "orders.parquet"
+    with duckdb.connect() as db:
+        db.sql(
+            """
+            SELECT 'refund' AS order_id, 'alice' AS customer_id,
+                   to_timestamp(0) AS event_time, to_timestamp(0) AS available_at,
+                   -500::BIGINT AS amount_pence
+            """
+        ).write_parquet(str(path))
+
+    with pytest.raises(ValueError, match="negative purchase amount for order refund"):
+        data.read_orders(path)
+    with pytest.raises(ValueError, match="negative purchase amount for order refund"):
+        historical(path, [("alice", -1)])
+    with pytest.raises(ValueError, match="negative purchase amount for order refund"):
         evaluate(path)
