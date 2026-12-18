@@ -122,6 +122,8 @@ Each demo prints its output directory under `artifacts/runs/<id>/`. A failed che
 
 The latest successful files are also available at their original paths. The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers sharing a pool of up to 10 persistent HTTP connections.
 
+For those five examples, `leakage_orders.csv` lists the contributing late orders and their event and arrival times. Join on `customer_id` and `as_of`. The count and spend columns show each order's contribution to the event-time-only features. `sets_naive_recency` is 1 for any late order tied at the event time that caused the recency difference.
+
 ## Development
 
 Use Python 3.12 and uv. The integration suite requires a local Redis server. It uses isolated keys and does not flush the database.

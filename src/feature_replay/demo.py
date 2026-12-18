@@ -29,6 +29,7 @@ from .verification import (
     FEATURES,
     cohort_overlap,
     crash_worker,
+    export_leakage_orders,
     export_predictions,
     iso,
     leakage,
@@ -44,6 +45,7 @@ ARTIFACT_FILES = (
     "benchmark.json",
     "manifest.json",
     "leakage_examples.csv",
+    "leakage_orders.csv",
     "parity_mismatches.csv",
     "predictions.csv.gz",
 )
@@ -225,6 +227,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
             )
 
     orders = read_orders(path)
+    export_leakage_orders(output / "leakage_orders.csv", examples, orders)
     if not rows or not orders:
         raise ValueError("The experiment produced no predictions or no orders")
     if not control_result["prediction_rows"]:

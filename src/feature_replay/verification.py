@@ -12,7 +12,7 @@ from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
-from .contracts import Features, Order, Snapshot
+from .contracts import DAY, Features, Order, Snapshot
 from .data import read_orders, write_orders
 from .offline import Comparison, historical
 from .online import Replay, Store
@@ -95,6 +95,55 @@ def export_predictions(
                 + astuple(row.correct)
                 + astuple(row.naive)
             )
+
+
+def export_leakage_orders(
+    path: Path, examples: Sequence[Comparison], orders: Sequence[Order]
+) -> None:
+    """Explain the event-time-only values for the selected predictions."""
+    orders_by_customer: dict[str, dict[str, Order]] = {row.customer_id: {} for row in examples}
+    for order in orders:
+        if (customer_orders := orders_by_customer.get(order.customer_id)) is not None:
+            customer_orders[order.order_id] = order  # Exact redeliveries count once.
+
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(
+            [
+                "customer_id",
+                "as_of",
+                "order_id",
+                "event_time",
+                "available_at",
+                "orders_7d_contribution",
+                "spend_30d_pence_contribution",
+                "sets_naive_recency",
+            ]
+        )
+        for row in examples:
+            for order in orders_by_customer[row.customer_id].values():
+                if not order.event_time <= row.as_of < order.available_at:
+                    continue
+                age = row.as_of - order.event_time
+                count = int(age < 7 * DAY)
+                spend = order.amount_pence if age < 30 * DAY else 0
+                sets_recency = (
+                    age == row.naive.seconds_since_last_order
+                    and age != row.correct.seconds_since_last_order
+                )
+                if count or spend or sets_recency:
+                    writer.writerow(
+                        [
+                            row.customer_id,
+                            iso(row.as_of),
+                            order.order_id,
+                            iso(order.event_time),
+                            iso(order.available_at),
+                            count,
+                            spend,
+                            int(sets_recency),
+                        ]
+                    )
 
 
 def crash_worker(path: Path, store: Store, target: int, phase: str, offset: int) -> None:

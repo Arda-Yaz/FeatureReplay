@@ -7,13 +7,15 @@ from uuid import uuid4
 import pytest
 from redis import Redis
 
-from feature_replay.contracts import Features, Order
+from feature_replay.contracts import DAY, Features, Order
 from feature_replay.data import write_orders
 from feature_replay.offline import Comparison
 from feature_replay.online import Replay, Store
 from feature_replay.verification import (
     cohort_overlap,
+    export_leakage_orders,
     export_predictions,
+    iso,
     leakage,
     recovery,
     verify_late_arrival,
@@ -73,6 +75,49 @@ def test_leakage_counts_rows_once_and_tracks_each_feature() -> None:
     assert result["mean_absolute_difference"]["spend_30d_pence"] == 87.5
     assert all(value["affected_rows"] == 1 for value in result["features"].values())
     assert examples == rows[:1]
+
+
+def test_leakage_order_export_explains_count_spend_and_recency(tmp_path: Path) -> None:
+    at = 30 * DAY + 11 * 3600
+    event, arrival = at - 3600, at + 3600
+    late = Order("late", "a", event, arrival, 500)
+    orders = [
+        late,
+        late,
+        Order("tied", "a", event, arrival, 0),
+        Order("seven-days", "a", at - 7 * DAY, arrival, 125),
+        Order("thirty-days", "a", at - 30 * DAY, arrival, 250),
+        Order("known", "a", at - 7200, at, 1),
+        Order("other-customer", "b", event, arrival, 500),
+        Order("future", "a", at + 1, arrival, 500),
+    ]
+    after_arrival = Features(3, 626, 7200)
+    examples = [
+        Comparison("a", at, Features(1, 1, 7200), Features(3, 626, 3600)),
+        Comparison("a", arrival, after_arrival, after_arrival),
+    ]
+    path = tmp_path / "leakage_orders.csv"
+    export_leakage_orders(path, examples, orders)
+    with path.open(encoding="utf-8", newline="") as source:
+        reader = csv.DictReader(source)
+        rows = list(reader)
+    assert [(row["customer_id"], row["as_of"], row["available_at"]) for row in rows] == [
+        ("a", iso(at), iso(arrival))
+    ] * 3
+    assert [
+        (
+            row["order_id"],
+            row["event_time"],
+            row["orders_7d_contribution"],
+            row["spend_30d_pence_contribution"],
+            row["sets_naive_recency"],
+        )
+        for row in rows
+    ] == [
+        ("late", iso(event), "1", "500", "1"),
+        ("tied", iso(event), "1", "0", "1"),
+        ("seven-days", iso(at - 7 * DAY), "0", "125", "0"),
+    ]
 
 
 def test_resume_after_worker_process_exits(tmp_path: Path) -> None:
