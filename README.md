@@ -115,6 +115,8 @@ An order must satisfy both `event_time <= as_of` and `available_at <= as_of`. A 
 
 `GET /v1/customers/{customer_id}/features` returns the customer ID, the published replay clock as `as_of`, and the three fields in `features`. A customer without history receives HTTP 200 with the empty values. The API returns 503 while replay is initializing, applying a clock advance, or unable to reach Redis.
 
+`GET /healthz` returns 200 once the API process accepts requests. Compose uses this check so the first demo can start and publish a snapshot. `GET /readyz` returns 200 when the active replay has a published clock and no pending advance. It returns 503 during initialization, during an advance, or when it cannot reach Redis. If the API is pinned with `FEATURE_REPLAY_NAMESPACE`, readiness checks that namespace.
+
 ### Look up historical features
 
 Query a prepared order history at any prediction time, without starting Redis. Supply a whole-second timestamp with a UTC offset or `Z`. The command writes one JSON object with the customer ID, prediction time in UTC, and feature values.

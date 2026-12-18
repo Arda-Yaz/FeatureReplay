@@ -11,7 +11,13 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from .online import ACTIVE_NAMESPACE_KEY, READ_ACTIVE_SNAPSHOT, Store, snapshot_from_redis
+from .online import (
+    ACTIVE_NAMESPACE_KEY,
+    READ_ACTIVE_SNAPSHOT,
+    ReplayUnavailable,
+    Store,
+    snapshot_from_redis,
+)
 
 
 class FeatureValues(BaseModel):
@@ -44,12 +50,31 @@ def create_app(store: Store | None = None) -> FastAPI:
 
     app = FastAPI(title="FeatureReplay", lifespan=lifespan)
 
+    @app.get("/healthz")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def readiness() -> dict[str, str]:
+        try:
+            if store is None:
+                # No customer IDs are needed to check the clock and pending flag.
+                if await read_active(keys=[ACTIVE_NAMESPACE_KEY], args=[namespace]) is None:
+                    raise ReplayUnavailable("Replay snapshot unavailable")
+            else:
+                await run_in_threadpool(store.read_many, ())
+        except ReplayUnavailable as error:
+            raise HTTPException(status_code=503, detail="Replay snapshot unavailable") from error
+        except RedisError as error:
+            raise HTTPException(status_code=503, detail="Feature store unavailable") from error
+        return {"status": "ready"}
+
     @app.get("/v1/customers/{customer_id}/features")
     async def get_features(customer_id: str) -> CustomerFeatures:
         try:
             if store is None:
                 result = await read_active(
-                    keys=[ACTIVE_NAMESPACE_KEY], args=[customer_id, namespace]
+                    keys=[ACTIVE_NAMESPACE_KEY], args=[namespace, customer_id]
                 )
                 if result is None:
                     snapshot = None

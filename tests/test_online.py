@@ -184,10 +184,15 @@ def test_async_api_reads_current_active_namespace(
             ) as client,
         ):
             endpoint = "/v1/customers/alice/features"
+            assert (await client.get("/healthz")).json() == {"status": "ok"}
+            assert (await client.get("/readyz")).status_code == 503
             assert (await client.get(endpoint)).status_code == 503
 
             first.advance(1)
             redis_client.set(active_key, f"{namespace}-first")
+            ready = await client.get("/readyz")
+            assert ready.status_code == 200
+            assert ready.json() == {"status": "ready"}
             response = await client.get(endpoint)
             assert response.status_code == 200
             assert response.json() == {
@@ -199,9 +204,12 @@ def test_async_api_reads_current_active_namespace(
             with pytest.raises(RuntimeError, match="worker stopped"):
                 first.advance(2, on_order=interrupt)
             assert (await client.get(endpoint)).status_code == 503
+            assert (await client.get("/readyz")).status_code == 503
+            assert (await client.get("/healthz")).status_code == 200
 
             next_replay.advance(3)
             redis_client.set(active_key, next_namespace)
+            assert (await client.get("/readyz")).status_code == 200
             response = await client.get(endpoint)
             assert response.status_code == 200
             assert response.json() == {
@@ -211,6 +219,53 @@ def test_async_api_reads_current_active_namespace(
             }
 
     asyncio.run(exercise_api())
+
+
+def test_health_and_readiness_when_redis_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unavailable(self: object, *args: object, **kwargs: object) -> None:
+        raise ConnectionError("Redis offline")
+
+    monkeypatch.setattr(api.Redis, "execute_command", unavailable)
+    app = create_app()
+
+    async def request() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client,
+        ):
+            assert (await client.get("/healthz")).status_code == 200
+            ready = await client.get("/readyz")
+            assert ready.status_code == 503
+            assert ready.json() == {"detail": "Feature store unavailable"}
+
+    asyncio.run(request())
+
+
+def test_readiness_uses_configured_namespace(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FEATURE_REPLAY_REDIS_URL", os.environ["FEATURE_REPLAY_TEST_REDIS_URL"])
+    monkeypatch.setenv("FEATURE_REPLAY_NAMESPACE", namespace)
+    monkeypatch.setattr(api, "ACTIVE_NAMESPACE_KEY", f"feature-replay:{namespace}:unused")
+    replay = Replay(Store(redis_client, namespace), [])
+    app = create_app()
+
+    async def request() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as client,
+        ):
+            assert (await client.get("/readyz")).status_code == 503
+            replay.advance(0)
+            assert (await client.get("/readyz")).status_code == 200
+
+    asyncio.run(request())
 
 
 def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:

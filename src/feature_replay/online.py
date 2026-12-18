@@ -120,7 +120,7 @@ return {as_of, values}
 
 READ_ACTIVE_SNAPSHOT = (
     """
-local namespace = ARGV[2]
+local namespace = table.remove(ARGV, 1)
 if namespace == '' then
     namespace = redis.call('GET', KEYS[1])
 end
@@ -129,7 +129,6 @@ if not namespace or not string.match(namespace, '^[A-Za-z0-9_.%-]+$') then
 end
 local prefix = 'feature-replay:' .. namespace .. ':'
 local KEYS = {prefix .. 'meta', prefix .. 'count', prefix .. 'spend', prefix .. 'last'}
-local ARGV = {ARGV[1]}
 """
     + _READ
 )
