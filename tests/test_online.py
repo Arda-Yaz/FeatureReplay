@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from redis import Redis
 from redis.exceptions import ConnectionError
 
+from feature_replay import api
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
 from feature_replay.data import read_orders, write_orders
@@ -145,6 +146,62 @@ def test_http_reports_redis_connection_failure(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(store, "read", unavailable)
     assert _get_customer(create_app(store), "alice").status_code == 503
+
+
+def test_async_api_reads_current_active_namespace(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active_key = f"feature-replay:{namespace}:active"
+    monkeypatch.setenv("FEATURE_REPLAY_REDIS_URL", os.environ["FEATURE_REPLAY_TEST_REDIS_URL"])
+    monkeypatch.delenv("FEATURE_REPLAY_NAMESPACE", raising=False)
+    monkeypatch.setattr(api, "ACTIVE_NAMESPACE_KEY", active_key)
+    first = Replay(
+        Store(redis_client, f"{namespace}-first"),
+        [Order("1", "alice", 0, 1, 20), Order("2", "alice", 2, 2, 30)],
+    )
+    next_namespace = f"{namespace}-next"
+    next_replay = Replay(Store(redis_client, next_namespace), [Order("3", "alice", 3, 3, 75)])
+    app = create_app()
+
+    def interrupt(phase: str, offset: int) -> None:
+        if phase == "before":
+            raise RuntimeError("worker stopped")
+
+    async def exercise_api() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client,
+        ):
+            endpoint = "/v1/customers/alice/features"
+            assert (await client.get(endpoint)).status_code == 503
+
+            first.advance(1)
+            redis_client.set(active_key, f"{namespace}-first")
+            response = await client.get(endpoint)
+            assert response.status_code == 200
+            assert response.json() == {
+                "customer_id": "alice",
+                "as_of": "1970-01-01T00:00:01Z",
+                "features": {"orders_7d": 1, "spend_30d_pence": 20, "seconds_since_last_order": 1},
+            }
+
+            with pytest.raises(RuntimeError, match="worker stopped"):
+                first.advance(2, on_order=interrupt)
+            assert (await client.get(endpoint)).status_code == 503
+
+            next_replay.advance(3)
+            redis_client.set(active_key, next_namespace)
+            response = await client.get(endpoint)
+            assert response.status_code == 200
+            assert response.json() == {
+                "customer_id": "alice",
+                "as_of": "1970-01-01T00:00:03Z",
+                "features": {"orders_7d": 1, "spend_30d_pence": 75, "seconds_since_last_order": 0},
+            }
+
+    asyncio.run(exercise_api())
 
 
 def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:
