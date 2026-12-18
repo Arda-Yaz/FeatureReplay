@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import astuple
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +79,11 @@ def leakage(rows: Sequence[Comparison]) -> tuple[dict[str, Any], list[Comparison
 def export_predictions(
     path: Path, rows: Sequence[Comparison], *, dataset_version: str, contract_version: str
 ) -> None:
-    with gzip.open(path, "wt", encoding="utf-8", newline="", compresslevel=1) as output:
+    with (
+        path.open("wb") as raw,
+        gzip.GzipFile(filename="", fileobj=raw, mode="wb", compresslevel=1, mtime=0) as compressed,
+        TextIOWrapper(compressed, encoding="utf-8", newline="") as output,
+    ):
         writer = csv.writer(output)
         writer.writerow(
             ["customer_id", "as_of", "dataset_version", "feature_contract_version"]
