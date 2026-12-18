@@ -70,6 +70,14 @@ In a separate test, HTTPX 0.29.0 and httpcore 1.0.9 retried connection assignmen
 
 The first Compose run recorded aggregate percentiles. Shared-client connection reassignment is the best-supported explanation for its 26.350 ms p95 based on the reproduced misses and the client comparison.
 
+The demo defaults to `shared-pool`. To give each worker a persistent connection across warm-up and measurement, run the same demo with `per-worker`.
+
+```sh
+docker compose run --build --rm demo python -m feature_replay.demo --benchmark-connection-mode per-worker
+```
+
+Both modes use the same request counts, concurrency, and customer selection. The mode is recorded as `connection_mode` in `benchmark.json` and in the benchmark section of `report.json`. Compare repeated runs with the same data and environment.
+
 ### Prediction cohort
 
 Predictions are evaluated daily at 11:00 Europe/London, after a 30-calendar-day warm-up. A customer enters the day's cohort when at least one order from the preceding rolling 30 days was already available. Both queries use the same cohort within each delay profile. Changing the profile can change cohort membership. A prediction counts as affected when one or more reported features differ.
@@ -120,7 +128,7 @@ uv run --locked python -m feature_replay.worker data/<history>.parquet \
 
 Each demo prints its output directory under `artifacts/runs/<id>/`. A failed check leaves its report and diagnostics there. An exception leaves any completed files and an `error.json` with the reason. After a successful run, `artifacts/latest-success.txt` contains the relative path to that run. Read the marker once and use that directory when you need several files from the same run.
 
-The latest successful files are also available at their original paths. The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers sharing a pool of up to 10 persistent HTTP connections.
+The latest successful files are also available at their original paths. The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers.
 
 For those five examples, `leakage_orders.csv` lists the contributing late orders and their event and arrival times. Join on `customer_id` and `as_of`. The count and spend columns show each order's contribution to the event-time-only features. `sets_naive_recency` is 1 for any late order tied at the event time that caused the recency difference.
 

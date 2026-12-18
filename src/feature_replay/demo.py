@@ -20,7 +20,7 @@ from uuid import uuid4
 import httpx
 from redis import Redis
 
-from .benchmark import benchmark
+from .benchmark import CONNECTION_MODES, benchmark
 from .contracts import FEATURE_VERSION
 from .data import prepare, read_orders
 from .offline import Comparison, evaluate, historical
@@ -253,7 +253,13 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         stable = verify_late_arrival(args.data, Store(client, f"{namespace}-late"))
         print("Measuring HTTP latency…", flush=True)
         step = max(1, len(customers) // 100)
-        benchmark_result = asyncio.run(benchmark(args.api_url, customers[::step][:100]))
+        benchmark_result = asyncio.run(
+            benchmark(
+                args.api_url,
+                customers[::step][:100],
+                connection_mode=args.benchmark_connection_mode,
+            )
+        )
         benchmark_result["environment"] = {
             "platform": platform.platform(),
             "logical_cpus": os.cpu_count(),
@@ -303,6 +309,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         print(f"Worker recovery matched     {recovery_result['restart_equal']}")
         print(f"Duplicate replay matched    {recovery_result['duplicates_equal']}")
         print(f"Historical results stable   {stable}")
+        print(f"HTTP connections            {benchmark_result['connection_mode']}")
         print(
             f"API p50 / p95 / p99 (ms)     {benchmark_result['p50_ms']} / {p95} / "
             f"{benchmark_result['p99_ms']}"
@@ -341,6 +348,12 @@ def main() -> int:
         "--profile", choices=["default", "no-delay", "heavy-tail"], default="default"
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--benchmark-connection-mode",
+        choices=CONNECTION_MODES,
+        default="shared-pool",
+        help="Use one shared HTTP pool or one persistent connection per worker",
+    )
     return run(parser.parse_args())
 
 

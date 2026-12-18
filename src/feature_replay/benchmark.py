@@ -3,9 +3,12 @@
 import asyncio
 import math
 import time
+from contextlib import AsyncExitStack
 from typing import Any
 
 import httpx
+
+CONNECTION_MODES = ("shared-pool", "per-worker")
 
 
 async def benchmark(
@@ -15,15 +18,30 @@ async def benchmark(
     warmup: int = 500,
     requests: int = 10_000,
     concurrency: int = 10,
+    connection_mode: str = "shared-pool",
 ) -> dict[str, Any]:
-    async with httpx.AsyncClient(
-        base_url=base_url,
-        timeout=5.0,
-        limits=httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency),
-    ) as client:
+    if connection_mode not in CONNECTION_MODES:
+        raise ValueError(f"Unknown benchmark connection mode: {connection_mode}")
+    client_count = concurrency if connection_mode == "per-worker" else 1
+    connections_per_client = 1 if connection_mode == "per-worker" else concurrency
+    async with AsyncExitStack() as stack:
+        clients = [
+            await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=base_url,
+                    timeout=5.0,
+                    limits=httpx.Limits(
+                        max_connections=connections_per_client,
+                        max_keepalive_connections=connections_per_client,
+                    ),
+                )
+            )
+            for _ in range(client_count)
+        ]
 
         async def run(count: int) -> tuple[list[float], int, float]:
             async def worker(offset: int) -> tuple[list[float], int]:
+                client = clients[offset % client_count]
                 latencies = []
                 errors = 0
                 for index in range(offset, count, concurrency):
@@ -54,6 +72,7 @@ async def benchmark(
         return round(measured[math.ceil(fraction * len(measured)) - 1], 3) if measured else None
 
     return {
+        "connection_mode": connection_mode,
         "warmup_requests": warmup,
         "warmup_errors": warmup_errors,
         "requests": requests,
