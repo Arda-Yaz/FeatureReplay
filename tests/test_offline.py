@@ -14,7 +14,7 @@ from feature_replay.contracts import DAY, Features, Order
 from feature_replay.offline import evaluate, historical
 
 
-def _archive(path: Path, rows: list[tuple[str, int | None, datetime, int, float]]) -> Path:
+def _archive(path: Path, rows: list[tuple[str, int | float | None, datetime, int, float]]) -> Path:
     workbook_path = path / "Online Retail.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -36,7 +36,7 @@ def test_normalize_and_cache_purchase_lines(
     archive = _archive(
         tmp_path,
         [
-            ("0123", 12345, local_date.replace(minute=1), 1, 1.002),
+            ("0123", 12345.0, local_date.replace(minute=1), 1, 1.002),
             ("0123", 12345, local_date, 1, 1.003),
             ("C124", 12345, local_date, -1, 1),
             ("125", None, local_date, 1, 1),
@@ -69,6 +69,21 @@ def test_conflicting_invoice_lines_fail(tmp_path: Path) -> None:
     archive = _archive(tmp_path, [("123", 12345, date, 1, 1), ("123", 23456, date, 1, 1)])
     with pytest.raises(ValueError, match="Conflicting customer for invoice 123"):
         data.normalize(archive)
+
+
+def test_fractional_customer_rejected_even_with_old_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    date = datetime(2011, 6, 1, 11)
+    archive = _archive(tmp_path, [("123", 42, date, 1, 1), ("124", 42.5, date, 1, 1)])
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    monkeypatch.setattr(data, "SOURCE_SHA256", checksum)
+    legacy = tmp_path / f"retail-{checksum}-v1-normalized.parquet"
+    data.write_orders(legacy, [Order("124", "42", 0, 0, 100)])
+    legacy.with_suffix(".json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid customer ID for invoice 124 on row 3"):
+        data.prepare(tmp_path, "no-delay")
 
 
 def test_corrupted_cached_source_fails_before_normalization(tmp_path: Path) -> None:

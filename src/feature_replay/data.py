@@ -27,7 +27,7 @@ SOURCE_URL = "https://archive.ics.uci.edu/static/public/352/online%2Bretail.zip"
 SOURCE_DOI = "10.24432/C5BW33"
 SOURCE_SHA256 = "f5385cbb54bbebf7196389109c6b0621faab0c304e3702548165e71c84aede8b"
 LONDON = ZoneInfo("Europe/London")
-NORMALIZATION_VERSION = 1
+NORMALIZATION_VERSION = 2
 PROFILES = {
     "default": (70, 90, 98),
     "heavy-tail": (40, 65, 85),
@@ -141,14 +141,23 @@ def normalize(archive_path: Path) -> tuple[list[Order], dict[str, int]]:
                 if price <= 0:
                     counts["nonpositive_price_lines"] += 1
                     continue
+                row_number = counts["raw_invoice_lines"] + 1
                 if invoice is None or not isinstance(date, datetime):
-                    row_number = counts["raw_invoice_lines"] + 1
                     raise ValueError(
                         f"Missing invoice ID or invalid invoice time on row {row_number}"
                     )
-                if not isinstance(customer, (int, float, Decimal, str)):
-                    raise ValueError(f"Invalid customer ID for invoice {order_id}")
-                customer_id = str(int(customer))
+                try:
+                    if not isinstance(customer, (int, float, Decimal, str)):
+                        raise ValueError
+                    number = int(customer)
+                    if not isinstance(customer, str) and customer != number:
+                        raise ValueError
+                except (ValueError, OverflowError) as error:
+                    raise ValueError(
+                        f"Invalid customer ID for invoice {order_id} on row {row_number}. "
+                        "Expected a whole-number customer ID."
+                    ) from error
+                customer_id = str(number)
                 timestamp = int(date.replace(tzinfo=LONDON).timestamp())
                 line_amount = Decimal(str(price)) * Decimal(str(quantity))
                 previous = invoices.get(order_id)
