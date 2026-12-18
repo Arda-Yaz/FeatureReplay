@@ -115,6 +115,15 @@ An order must satisfy both `event_time <= as_of` and `available_at <= as_of`. A 
 
 `GET /v1/customers/{customer_id}/features` returns the customer ID, the published replay clock as `as_of`, and the three fields in `features`. A customer without history receives HTTP 200 with the empty values. The API returns 503 while replay is initializing, applying a clock advance, or unable to reach Redis.
 
+### Look up historical features
+
+Query a prepared order history at any prediction time, without starting Redis. Supply a whole-second timestamp with a UTC offset or `Z`. The command writes one JSON object with the customer ID, prediction time in UTC, and feature values.
+
+```sh
+uv run --locked python -m feature_replay.lookup data/<history>.parquet \
+  --customer-id 17850 --as-of 2010-12-01T11:00:00Z
+```
+
 ## Replay and recovery
 
 The worker sorts the immutable Parquet history by arrival time and order ID. It expires rolling-window contributions by event time, including when there are no new orders. Each Redis Lua update records the event, deduplicates by order ID, and advances the input checkpoint atomically. The worker publishes the clock after processing all eligible arrivals and expirations. A worker restart resumes a pending clock advance at the recorded offset. A different input history requires a fresh namespace. Redis uses an append-only file in a named volume, and an empty store can be rebuilt from Parquet.
