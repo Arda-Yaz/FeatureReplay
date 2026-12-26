@@ -20,6 +20,7 @@ from uuid import uuid4
 import httpx
 from redis import Redis
 
+from .artifacts import ARTIFACT_FILES, inventory
 from .benchmark import CONNECTION_MODES, benchmark
 from .contracts import FEATURE_VERSION
 from .data import prepare, read_orders
@@ -40,15 +41,6 @@ from .verification import (
 REDIS_URL = "redis://127.0.0.1:6379/0"
 API_URL = "http://127.0.0.1:8000"
 P95_TARGET_MS = 20
-ARTIFACT_FILES = (
-    "report.json",
-    "benchmark.json",
-    "manifest.json",
-    "leakage_examples.csv",
-    "leakage_orders.csv",
-    "parity_mismatches.csv",
-    "predictions.csv.gz",
-)
 
 
 def git_sha() -> str | None:
@@ -314,6 +306,8 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
                 "passed": passed,
             },
         )
+        manifest["artifacts"] = inventory(output, len(rows))
+        write_json(output / "manifest.json", manifest)
         print(f"\nPredictions                 {len(rows):,}")
         print(f"Rows affected               {leakage_result['affected_rows']:,}")
         print(f"Leakage rate                {leakage_result['leakage_rate']:.3%}")
