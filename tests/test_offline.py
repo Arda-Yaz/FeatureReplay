@@ -152,6 +152,21 @@ def test_prepare_verifies_both_cached_histories(
     assert data.read_orders(delayed) == expected
 
 
+def test_delay_definition_change_reuses_normalized_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _archive(tmp_path, [("123", 42, datetime(2011, 6, 1, 11), 1, 1)])
+    monkeypatch.setattr(data, "SOURCE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    base, base_manifest = data.prepare(tmp_path, "no-delay")
+    first, first_manifest = data.prepare(tmp_path)
+    monkeypatch.setitem(data.PROFILES, "default", (69, 90, 98))
+    second, second_manifest = data.prepare(tmp_path)
+    assert first != second
+    assert first.exists() and second.exists()
+    assert first_manifest["delay_model_sha256"] != second_manifest["delay_model_sha256"]
+    assert data.prepare(tmp_path, "no-delay") == (base, base_manifest)
+
+
 def test_delay_is_deterministic_per_order_and_profile() -> None:
     identifiers = [str(i) for i in range(200)]
     default = {order: data.delay_seconds(order, "default", 42) for order in identifiers}

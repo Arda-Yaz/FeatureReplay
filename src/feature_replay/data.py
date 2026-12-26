@@ -28,6 +28,7 @@ SOURCE_DOI = "10.24432/C5BW33"
 SOURCE_SHA256 = "f5385cbb54bbebf7196389109c6b0621faab0c304e3702548165e71c84aede8b"
 LONDON = ZoneInfo("Europe/London")
 NORMALIZATION_VERSION = 3
+DELAY_VERSION = 1
 PROFILES = {
     "default": (70, 90, 98),
     "heavy-tail": (40, 65, 85),
@@ -224,6 +225,13 @@ def delay_seconds(order_id: str, profile: str, seed: int) -> int:
     return start + int.from_bytes(digest[8:16], "big") % (end - start)
 
 
+def _delay_fingerprint(profile: str) -> str | None:
+    if profile == "no-delay":
+        return None
+    config = json.dumps([DELAY_VERSION, PROFILES[profile], DELAY_BOUNDS], separators=(",", ":"))
+    return hashlib.sha256(config.encode()).hexdigest()
+
+
 def write_orders(path: Path, orders: Iterable[Order]) -> None:
     """Write typed and arrival-sorted Parquet, replacing the old file atomically."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -316,7 +324,12 @@ def prepare(
         write_orders(base, orders)
         base_record = _record_history(base, source_sha, counts)
     counts = base_record["counts"]
-    path = base if profile == "no-delay" else cache_dir / f"{prefix}-{profile}-{seed}.parquet"
+    delay_model = _delay_fingerprint(profile)
+    path = (
+        base
+        if delay_model is None
+        else cache_dir / f"{prefix}-{profile}-{seed}-{delay_model[:16]}.parquet"
+    )
     source = base_record["orders_sha256"]
     record = base_record if path == base else _cached_history(path, source)
     if record is None:
@@ -341,6 +354,7 @@ def prepare(
         "orders_sha256": record["orders_sha256"],
         "seed": seed,
         "profile": profile,
+        "delay_model_sha256": delay_model,
         "feature_version": FEATURE_VERSION,
         **counts,
     }
