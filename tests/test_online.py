@@ -14,12 +14,12 @@ from hypothesis import strategies as st
 from redis import Redis
 from redis.exceptions import ConnectionError, ResponseError
 
-from feature_replay import api, demo
+from feature_replay import api, demo, online
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
 from feature_replay.data import read_orders, write_orders
 from feature_replay.offline import historical
-from feature_replay.online import Replay, ReplayUnavailable, Store
+from feature_replay.online import PublicationConflict, Replay, ReplayUnavailable, Store
 
 
 @pytest.fixture
@@ -308,7 +308,7 @@ def test_demo_keeps_previous_api_snapshot_until_success(
 ) -> None:
     active_key = f"feature-replay:{namespace}:active"
     monkeypatch.setattr(api, "ACTIVE_NAMESPACE_KEY", active_key)
-    monkeypatch.setattr(demo, "ACTIVE_NAMESPACE_KEY", active_key)
+    monkeypatch.setattr(online, "ACTIVE_NAMESPACE_KEY", active_key)
     Replay(Store(redis_client, namespace), [Order("old", "alice", 0, 0, 9)]).advance(0)
     redis_client.set(active_key, namespace)
     at = int(datetime(2011, 1, 31, 11, tzinfo=UTC).timestamp())
@@ -375,6 +375,26 @@ def test_demo_keeps_previous_api_snapshot_until_success(
             active = redis_client.get(active_key)
             if isinstance(active, bytes) and active.decode() != namespace:
                 demo._clear_namespace(redis_client, active.decode())
+
+
+def test_stale_activation_keeps_winner(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(online, "ACTIVE_NAMESPACE_KEY", f"feature-replay:{namespace}:active")
+    first = Store(redis_client, namespace)
+    second = Store(redis_client, f"{namespace}-second")
+    expected = first.active_namespace()
+    assert expected is None
+    with pytest.raises(ReplayUnavailable):
+        first.activate(expected)
+    Replay(first, []).advance(0)
+    Replay(second, []).advance(1)
+    first.activate(expected)
+    with pytest.raises(PublicationConflict, match="Active namespace changed"):
+        second.activate(expected)
+    assert second.active_namespace() == namespace.encode()
+    second.activate(second.active_namespace())
+    assert first.active_namespace() == second.namespace.encode()
 
 
 def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:

@@ -8,7 +8,7 @@ from redis import Redis
 
 from .cli import parse_timestamp
 from .data import read_orders
-from .online import ACTIVE_NAMESPACE_KEY, Replay, Store
+from .online import PublicationConflict, Replay, ReplayUnavailable, Store
 
 
 def main() -> None:
@@ -24,9 +24,13 @@ def main() -> None:
     args = parser.parse_args()
     with Redis.from_url(args.redis_url, socket_timeout=5.0) as client:
         store = Store(client, args.namespace)
+        previous = store.active_namespace() if args.publish else None
         Replay(store, read_orders(args.orders)).advance(args.as_of)
         if args.publish:
-            client.set(ACTIVE_NAMESPACE_KEY, args.namespace)
+            try:
+                store.activate(previous)
+            except (PublicationConflict, ReplayUnavailable) as error:
+                parser.exit(1, f"{error}\n")
         print(f"{args.namespace} advanced through {args.as_of} at offset {store.checkpoint()}")
 
 

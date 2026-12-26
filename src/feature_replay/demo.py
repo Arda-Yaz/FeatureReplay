@@ -31,7 +31,7 @@ from .benchmark import CONNECTION_MODES, benchmark
 from .contracts import FEATURE_VERSION
 from .data import prepare, read_orders
 from .offline import Comparison, evaluate, historical
-from .online import ACTIVE_NAMESPACE_KEY, Replay, Store
+from .online import Replay, Store
 from .verification import (
     FEATURES,
     cohort_overlap,
@@ -279,6 +279,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     clean = Store(client, namespace)
     published = False
     try:
+        previous = clean.active_namespace()
         print(f"Checking {len(rows):,} predictions against Redis and the HTTP API…", flush=True)
         replay = Replay(clean, orders)
         with candidate_api(args.redis_url, namespace) as candidate_url:
@@ -335,7 +336,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         write_json(output / "manifest.json", manifest)
         if passed:
             httpx.get(f"{args.api_url.rstrip('/')}/healthz", timeout=5.0).raise_for_status()
-            client.set(ACTIVE_NAMESPACE_KEY, namespace)
+            clean.activate(previous)
             published = True
         print(f"\nPredictions                 {len(rows):,}")
         print(f"Rows affected               {leakage_result['affected_rows']:,}")
@@ -367,7 +368,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     finally:
         for suffix in ("restart", "duplicate", "late"):
             _clear_namespace(client, f"{namespace}-{suffix}")
-        if not published:
+        if not published and clean.active_namespace() not in (namespace, namespace.encode()):
             _clear_namespace(client, namespace)
         client.close()
 

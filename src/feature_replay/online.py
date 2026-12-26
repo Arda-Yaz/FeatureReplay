@@ -107,6 +107,18 @@ redis.call('HSET', KEYS[1], 'as_of', ARGV[1])
 redis.call('HDEL', KEYS[1], 'pending')
 """
 
+_ACTIVATE = """
+if (redis.call('GET', KEYS[1]) or '') ~= ARGV[2] then
+    return -1
+end
+if redis.call('HEXISTS', KEYS[2], 'as_of') == 0
+    or redis.call('HEXISTS', KEYS[2], 'pending') == 1 then
+    return 0
+end
+redis.call('SET', KEYS[1], ARGV[1])
+return 1
+"""
+
 _READ = """
 local as_of = redis.call('HGET', KEYS[1], 'as_of')
 if not as_of or redis.call('HEXISTS', KEYS[1], 'pending') == 1 then
@@ -154,11 +166,16 @@ class ReplayUnavailable(RuntimeError):
     """The store does not currently have a fully published snapshot."""
 
 
+class PublicationConflict(RuntimeError):
+    """Another publisher changed the active namespace."""
+
+
 class Store:
     def __init__(self, client: Redis, namespace: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", namespace):
             raise ValueError("namespace must contain letters, digits, dots, underscores or dashes")
         self.client = client
+        self.namespace = namespace
         prefix = f"feature-replay:{namespace}:"
         self._keys = [
             prefix + suffix
@@ -170,6 +187,20 @@ class Store:
         self._expire = client.register_script(_EXPIRE)
         self._publish = client.register_script(_PUBLISH)
         self._read = client.register_script(_READ)
+        self._activate = client.register_script(_ACTIVATE)
+
+    def active_namespace(self) -> bytes | str | None:
+        return cast("bytes | str | None", self.client.get(ACTIVE_NAMESPACE_KEY))
+
+    def activate(self, expected: bytes | str | None) -> None:
+        result = self._activate(
+            keys=[ACTIVE_NAMESPACE_KEY, self._keys[0]],
+            args=[self.namespace, expected or ""],
+        )
+        if result == -1:
+            raise PublicationConflict("Active namespace changed during replay")
+        if result != 1:
+            raise ReplayUnavailable("Cannot activate a namespace without a published snapshot")
 
     def checkpoint(self) -> int:
         """Return the offset of the next order in this namespace's input stream."""
