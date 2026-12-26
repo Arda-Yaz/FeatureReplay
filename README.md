@@ -143,6 +143,8 @@ Each demo prints its output directory under `artifacts/runs/<id>/`. A failed che
 
 Verify the checksums and prediction rows of a completed run with `uv run --locked python -m feature_replay.artifacts verify artifacts/runs/<id>`. Runs created before the artifact inventory was introduced have no checksums to verify.
 
+Compare two completed runs with `uv run --locked python -m feature_replay.artifacts compare <before> <after>`. The output gives both values and their change. Leakage rate changes are in percentage points. Check the warnings before comparing runs with different datasets, cohorts, or benchmark workloads.
+
 The latest successful files are also available at their original paths. The demo saves the data hash and settings in `artifacts/manifest.json`, measurements in `report.json` and `benchmark.json`, the five largest leakage examples in `leakage_examples.csv`, and mismatch diagnostics in `parity_mismatches.csv`. The versioned correct and event-time-only values for every prediction are in `predictions.csv.gz`. The latency run sends 500 warm-up requests and 10,000 measured requests through 10 concurrent workers.
 
 For those five examples, `leakage_orders.csv` lists the contributing late orders and their event and arrival times. Join on `customer_id` and `as_of`. The count and spend columns show each order's contribution to the event-time-only features. `sets_naive_recency` is 1 for any late order tied at the event time that caused the recency difference.
