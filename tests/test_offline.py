@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import zipfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
@@ -84,6 +84,46 @@ def test_fractional_customer_rejected_even_with_old_cache(
 
     with pytest.raises(ValueError, match="Invalid customer ID for invoice 124 on row 3"):
         data.prepare(tmp_path, "no-delay")
+
+
+@pytest.mark.parametrize(
+    ("date", "problem"),
+    [
+        (datetime(2011, 3, 27, 1, 30), "Nonexistent"),
+        (datetime(2011, 10, 30, 1, 30), "Ambiguous"),
+    ],
+)
+def test_invalid_london_invoice_time_rejected_even_with_old_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, date: datetime, problem: str
+) -> None:
+    archive = _archive(tmp_path, [("123", 42, date, 1, 1)])
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    monkeypatch.setattr(data, "SOURCE_SHA256", checksum)
+    legacy = tmp_path / f"retail-{checksum}-v2-normalized.parquet"
+    data.write_orders(legacy, [Order("123", "42", 0, 0, 100)])
+    legacy.with_suffix(".json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(
+        ValueError, match=f"{problem} London invoice time .* for invoice 123 on row 2"
+    ):
+        data.prepare(tmp_path, "no-delay")
+
+
+@pytest.mark.parametrize(
+    ("local_time", "expected_utc"),
+    [
+        (datetime(2011, 3, 27, 0, 59), datetime(2011, 3, 27, 0, 59, tzinfo=UTC)),
+        (datetime(2011, 3, 27, 2, 0), datetime(2011, 3, 27, 1, 0, tzinfo=UTC)),
+        (datetime(2011, 10, 30, 0, 59), datetime(2011, 10, 29, 23, 59, tzinfo=UTC)),
+        (datetime(2011, 10, 30, 2, 0), datetime(2011, 10, 30, 2, 0, tzinfo=UTC)),
+    ],
+)
+def test_valid_london_times_near_clock_changes(
+    tmp_path: Path, local_time: datetime, expected_utc: datetime
+) -> None:
+    archive = _archive(tmp_path, [("123", 42, local_time, 1, 1)])
+    orders, _ = data.normalize(archive)
+    assert orders[0].event_time == int(expected_utc.timestamp())
 
 
 def test_corrupted_cached_source_fails_before_normalization(tmp_path: Path) -> None:

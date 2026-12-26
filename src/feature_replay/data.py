@@ -9,7 +9,7 @@ import shutil
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,7 +27,7 @@ SOURCE_URL = "https://archive.ics.uci.edu/static/public/352/online%2Bretail.zip"
 SOURCE_DOI = "10.24432/C5BW33"
 SOURCE_SHA256 = "f5385cbb54bbebf7196389109c6b0621faab0c304e3702548165e71c84aede8b"
 LONDON = ZoneInfo("Europe/London")
-NORMALIZATION_VERSION = 2
+NORMALIZATION_VERSION = 3
 PROFILES = {
     "default": (70, 90, 98),
     "heavy-tail": (40, 65, 85),
@@ -81,6 +81,26 @@ def _validate_checksum(path: Path) -> None:
         raise ValueError(
             f"UCI archive checksum mismatch for {path}. Expected SHA256 {SOURCE_SHA256}"
         )
+
+
+def _invoice_timestamp(date: datetime, order_id: str, row_number: int) -> int:
+    first = date.replace(tzinfo=LONDON, fold=0)
+    second = first.replace(fold=1)
+    if first.utcoffset() == second.utcoffset():
+        return int(first.timestamp())
+
+    # A repeated wall time round-trips under both offsets. A skipped time round-trips under neither.
+    candidates = [candidate.astimezone(UTC) for candidate in (first, second)]
+    valid = [
+        instant for instant in candidates if instant.astimezone(LONDON).replace(tzinfo=None) == date
+    ]
+    if len(valid) == 1:
+        return int(valid[0].timestamp())
+    problem = "Ambiguous" if valid else "Nonexistent"
+    raise ValueError(
+        f"{problem} London invoice time {date.isoformat(sep=' ')} "
+        f"for invoice {order_id} on row {row_number}"
+    )
 
 
 def normalize(archive_path: Path) -> tuple[list[Order], dict[str, int]]:
@@ -158,7 +178,7 @@ def normalize(archive_path: Path) -> tuple[list[Order], dict[str, int]]:
                         "Expected a whole-number customer ID."
                     ) from error
                 customer_id = str(number)
-                timestamp = int(date.replace(tzinfo=LONDON).timestamp())
+                timestamp = _invoice_timestamp(date, order_id, row_number)
                 line_amount = Decimal(str(price)) * Decimal(str(quantity))
                 previous = invoices.get(order_id)
                 if previous is not None:
