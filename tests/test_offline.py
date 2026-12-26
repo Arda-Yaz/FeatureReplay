@@ -132,6 +132,26 @@ def test_corrupted_cached_source_fails_before_normalization(tmp_path: Path) -> N
         data.prepare(tmp_path)
 
 
+def test_prepare_verifies_both_cached_histories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = _archive(tmp_path, [("123", 42, datetime(2011, 6, 1, 11), 1, 1)])
+    monkeypatch.setattr(data, "SOURCE_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest())
+    base, _ = data.prepare(tmp_path, "no-delay")
+    delayed, manifest = data.prepare(tmp_path)
+    expected = data.read_orders(delayed)
+    invalid = [Order("different", "42", 0, 0, 100)]
+    data.write_orders(delayed, invalid)
+    assert data.prepare(tmp_path) == (delayed, manifest)
+    assert data.read_orders(delayed) == expected
+
+    data.write_orders(base, invalid)
+    delayed.with_suffix(".json").write_text("{", encoding="utf-8")
+    assert data.prepare(tmp_path) == (delayed, manifest)
+    assert data.read_orders(base)[0].order_id == "123"
+    assert data.read_orders(delayed) == expected
+
+
 def test_delay_is_deterministic_per_order_and_profile() -> None:
     identifiers = [str(i) for i in range(200)]
     default = {order: data.delay_seconds(order, "default", 42) for order in identifiers}

@@ -270,6 +270,36 @@ def read_orders(path: Path) -> list[Order]:
     return [Order(*row) for row in rows]
 
 
+def _cached_history(path: Path, source: str) -> dict[str, Any] | None:
+    try:
+        record = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        if (
+            isinstance(record, dict)
+            and record.get("source_sha256") == source
+            and record.get("history") == path.name
+            and isinstance(record.get("counts"), dict)
+            and record.get("orders_sha256") == _sha256(path)
+        ):
+            return record
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _record_history(path: Path, source: str, counts: dict[str, int]) -> dict[str, Any]:
+    record = {
+        "history": path.name,
+        "source_sha256": source,
+        "orders_sha256": _sha256(path),
+        "counts": counts,
+    }
+    with TemporaryDirectory(dir=path.parent) as temporary:
+        staged = Path(temporary) / "record.json"
+        staged.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        staged.replace(path.with_suffix(".json"))
+    return record
+
+
 def prepare(
     cache_dir: Path, profile: str = "default", seed: int = 42
 ) -> tuple[Path, dict[str, Any]]:
@@ -280,14 +310,16 @@ def prepare(
     source_sha = _sha256(archive)
     prefix = f"retail-{source_sha}-v{NORMALIZATION_VERSION}"
     base = cache_dir / f"{prefix}-normalized.parquet"
-    audit = base.with_suffix(".json")
-    if not base.exists() or not audit.exists():
+    base_record = _cached_history(base, source_sha)
+    if base_record is None:
         orders, counts = normalize(archive)
         write_orders(base, orders)
-        audit.write_text(json.dumps(counts, indent=2) + "\n", encoding="utf-8")
-    counts = json.loads(audit.read_text(encoding="utf-8"))
+        base_record = _record_history(base, source_sha, counts)
+    counts = base_record["counts"]
     path = base if profile == "no-delay" else cache_dir / f"{prefix}-{profile}-{seed}.parquet"
-    if not path.exists():
+    source = base_record["orders_sha256"]
+    record = base_record if path == base else _cached_history(path, source)
+    if record is None:
         write_orders(
             path,
             (
@@ -301,11 +333,12 @@ def prepare(
                 for o in read_orders(base)
             ),
         )
+        record = _record_history(path, source, counts)
     return path, {
         "source_url": SOURCE_URL,
         "source_doi": SOURCE_DOI,
         "source_sha256": source_sha,
-        "orders_sha256": _sha256(path),
+        "orders_sha256": record["orders_sha256"],
         "seed": seed,
         "profile": profile,
         "feature_version": FEATURE_VERSION,
