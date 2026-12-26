@@ -16,7 +16,7 @@ The first run downloads the UCI archive and checks its SHA-256. Later runs reuse
 
 Pass `--profile heavy-tail` after `demo` to increase the frequency of long delays, or `--seed 123` to reproduce a different delay assignment. Use one demo process per Compose project because it publishes to the project's shared API.
 
-After a successful run, the API remains available at [localhost:8000/docs](http://localhost:8000/docs).
+The demo checks parity and measures latency against a private API bound to the candidate replay on localhost inside the demo process. The public API keeps serving its previous snapshot until the checks pass and the report is written. After a successful run, the new snapshot is available at [localhost:8000/docs](http://localhost:8000/docs).
 
 ```sh
 curl http://localhost:8000/v1/customers/17850/features

@@ -1,6 +1,8 @@
+import argparse
 import asyncio
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from hypothesis import strategies as st
 from redis import Redis
 from redis.exceptions import ConnectionError, ResponseError
 
-from feature_replay import api
+from feature_replay import api, demo
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
 from feature_replay.data import read_orders, write_orders
@@ -299,6 +301,80 @@ def test_readiness_uses_configured_namespace(
             assert (await client.get("/readyz")).status_code == 200
 
     asyncio.run(request())
+
+
+def test_demo_keeps_previous_api_snapshot_until_success(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    active_key = f"feature-replay:{namespace}:active"
+    monkeypatch.setattr(api, "ACTIVE_NAMESPACE_KEY", active_key)
+    monkeypatch.setattr(demo, "ACTIVE_NAMESPACE_KEY", active_key)
+    Replay(Store(redis_client, namespace), [Order("old", "alice", 0, 0, 9)]).advance(0)
+    redis_client.set(active_key, namespace)
+    at = int(datetime(2011, 1, 31, 11, tzinfo=UTC).timestamp())
+    orders = [
+        Order("start", "bob", at - 30 * DAY, at - 30 * DAY, 1),
+        Order("known", "alice", at - 2, at - 2, 20),
+        Order("late", "alice", at - 1, at + 1, 30),
+    ]
+    delayed, control = tmp_path / "delayed.parquet", tmp_path / "control.parquet"
+    write_orders(delayed, orders)
+    write_orders(
+        control,
+        [
+            Order(o.order_id, o.customer_id, o.event_time, o.event_time, o.amount_pence)
+            for o in orders
+        ],
+    )
+    monkeypatch.setattr(
+        demo,
+        "prepare",
+        lambda p, profile, seed: ((control if profile == "no-delay" else delayed), {}),
+    )
+    monkeypatch.setattr(
+        demo, "recovery", lambda *args: {"restart_equal": True, "duplicates_equal": True}
+    )
+    redis_url = os.environ["FEATURE_REPLAY_TEST_REDIS_URL"]
+    path = "/v1/customers/alice/features"
+    with demo.candidate_api(redis_url, "") as public:
+
+        async def benchmark(candidate: str, customers: list[str], **kwargs: object) -> dict:
+            async with httpx.AsyncClient() as client:
+                assert (await client.get(public + path)).json()["features"]["spend_30d_pence"] == 9
+                assert (await client.get(candidate + path)).json()["features"][
+                    "spend_30d_pence"
+                ] == 50
+            return {
+                "connection_mode": "shared-pool",
+                "p50_ms": 1,
+                "p95_ms": 1,
+                "p99_ms": 1,
+                "successful_requests_per_second": 10,
+                "warmup_errors": 0,
+                "errors": 0,
+            }
+
+        monkeypatch.setattr(demo, "benchmark", benchmark)
+        args = argparse.Namespace(
+            artifacts=tmp_path / "artifacts",
+            data=tmp_path,
+            profile="default",
+            seed=42,
+            api_url=public,
+            redis_url=redis_url,
+            benchmark_connection_mode="shared-pool",
+        )
+        monkeypatch.setattr(demo, "verify_late_arrival", lambda *args: False)
+        assert demo.run(args) == 1
+        assert httpx.get(public + path).json()["features"]["spend_30d_pence"] == 9
+        monkeypatch.setattr(demo, "verify_late_arrival", lambda *args: True)
+        try:
+            assert demo.run(args) == 0
+            assert httpx.get(public + path).json()["features"]["spend_30d_pence"] == 50
+        finally:
+            active = redis_client.get(active_key)
+            if isinstance(active, bytes) and active.decode() != namespace:
+                demo._clear_namespace(redis_client, active.decode())
 
 
 def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:

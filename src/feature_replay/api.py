@@ -32,13 +32,16 @@ class CustomerFeatures(BaseModel):
     features: FeatureValues
 
 
-def create_app(store: Store | None = None) -> FastAPI:
+def create_app(
+    store: Store | None = None, *, redis_url: str | None = None, namespace: str | None = None
+) -> FastAPI:
     client = Redis.from_url(
-        os.environ.get("FEATURE_REPLAY_REDIS_URL", "redis://localhost:6379/0"),
+        redis_url or os.environ.get("FEATURE_REPLAY_REDIS_URL", "redis://localhost:6379/0"),
         socket_connect_timeout=2,
         socket_timeout=2,
     )
-    namespace = os.environ.get("FEATURE_REPLAY_NAMESPACE", "")
+    if namespace is None:
+        namespace = os.environ.get("FEATURE_REPLAY_NAMESPACE", "")
     read_active = client.register_script(READ_ACTIVE_SNAPSHOT)
 
     @asynccontextmanager

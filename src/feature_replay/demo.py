@@ -8,18 +8,24 @@ import json
 import os
 import platform
 import shutil
+import socket
 import sys
-from collections.abc import Sequence
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import astuple
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from typing import Any, cast
 from uuid import uuid4
 
 import httpx
+import uvicorn
 from redis import Redis
 
+from .api import create_app
 from .artifacts import ARTIFACT_FILES, inventory
 from .benchmark import CONNECTION_MODES, benchmark
 from .contracts import FEATURE_VERSION
@@ -95,7 +101,7 @@ def _verify_http(client: httpx.Client, row: Comparison) -> dict[str, Any]:
 
 
 def parity(
-    replay: Replay, rows: Sequence[Comparison], api_url: str, mismatch_path: Path, namespace: str
+    replay: Replay, rows: Sequence[Comparison], api_url: str, mismatch_path: Path
 ) -> dict[str, Any]:
     store = replay.store
     checked = mismatches = http_checked = http_mismatches = 0
@@ -108,8 +114,6 @@ def parity(
         for as_of, grouped in groupby(rows, key=lambda row: row.as_of):
             group = sorted(grouped, key=lambda row: row.customer_id)
             replay.advance(as_of)
-            if not checked:
-                store.client.set(ACTIVE_NAMESPACE_KEY, namespace)
             for row, snapshot in zip(
                 group, store.read_many([row.customer_id for row in group]), strict=True
             ):
@@ -147,6 +151,29 @@ def _clear_namespace(client: Redis, namespace: str) -> None:
     keys = list(client.scan_iter(match=f"feature-replay:{namespace}:*"))
     if keys:
         client.delete(*keys)
+
+
+@contextmanager
+def candidate_api(redis_url: str, namespace: str) -> Iterator[str]:
+    """Serve only this candidate on an ephemeral loopback port during verification."""
+    app = create_app(redis_url=redis_url, namespace=namespace)
+    config = uvicorn.Config(app, access_log=False, log_config=None, timeout_graceful_shutdown=5)
+    server = uvicorn.Server(config)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("Candidate API did not start")
+                time.sleep(0.01)
+            yield url
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
 
 
 def _publish_artifacts(root: Path, output: Path) -> None:
@@ -249,30 +276,28 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     final_at = max(rows[-1].as_of, max(order.available_at for order in orders))
     client = Redis.from_url(args.redis_url, socket_timeout=5.0)
     namespace = f"demo-{uuid4().hex}"
-    previous = cast("bytes | None", client.get(ACTIVE_NAMESPACE_KEY))
     clean = Store(client, namespace)
-    passed = False
+    published = False
     try:
         print(f"Checking {len(rows):,} predictions against Redis and the HTTP API…", flush=True)
         replay = Replay(clean, orders)
-        parity_result = parity(
-            replay, rows, args.api_url, output / "parity_mismatches.csv", namespace
-        )
-        replay.advance(final_at)
+        with candidate_api(args.redis_url, namespace) as candidate_url:
+            parity_result = parity(replay, rows, candidate_url, output / "parity_mismatches.csv")
+            replay.advance(final_at)
+            print("Measuring HTTP latency…", flush=True)
+            step = max(1, len(customers) // 100)
+            benchmark_result = asyncio.run(
+                benchmark(
+                    candidate_url,
+                    customers[::step][:100],
+                    connection_mode=args.benchmark_connection_mode,
+                )
+            )
         final_expected = historical(path, [(customer, final_at) for customer in customers])
         final_matches = clean.read_many(customers) == final_expected
         print("Interrupting and resuming the worker and replaying duplicate orders…", flush=True)
         recovery_result = recovery(path, orders, clean, final_at, args.redis_url, namespace)
         stable = verify_late_arrival(args.data, Store(client, f"{namespace}-late"))
-        print("Measuring HTTP latency…", flush=True)
-        step = max(1, len(customers) // 100)
-        benchmark_result = asyncio.run(
-            benchmark(
-                args.api_url,
-                customers[::step][:100],
-                connection_mode=args.benchmark_connection_mode,
-            )
-        )
         benchmark_result["environment"] = {
             "platform": platform.platform(),
             "logical_cpus": os.cpu_count(),
@@ -308,6 +333,10 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         )
         manifest["artifacts"] = inventory(output, len(rows))
         write_json(output / "manifest.json", manifest)
+        if passed:
+            httpx.get(f"{args.api_url.rstrip('/')}/healthz", timeout=5.0).raise_for_status()
+            client.set(ACTIVE_NAMESPACE_KEY, namespace)
+            published = True
         print(f"\nPredictions                 {len(rows):,}")
         print(f"Rows affected               {leakage_result['affected_rows']:,}")
         print(f"Leakage rate                {leakage_result['leakage_rate']:.3%}")
@@ -338,12 +367,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
     finally:
         for suffix in ("restart", "duplicate", "late"):
             _clear_namespace(client, f"{namespace}-{suffix}")
-        if not passed:
-            if client.get(ACTIVE_NAMESPACE_KEY) == namespace.encode():
-                if previous is None:
-                    client.delete(ACTIVE_NAMESPACE_KEY)
-                else:
-                    client.set(ACTIVE_NAMESPACE_KEY, previous)
+        if not published:
             _clear_namespace(client, namespace)
         client.close()
 
