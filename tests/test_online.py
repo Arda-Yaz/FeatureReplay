@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 from redis import Redis
 from redis.exceptions import ConnectionError, ResponseError
 
-from feature_replay import api, demo, online
+from feature_replay import api, demo, online, prune
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
 from feature_replay.data import read_orders, write_orders
@@ -309,6 +309,7 @@ def test_demo_keeps_previous_api_snapshot_until_success(
     active_key = f"feature-replay:{namespace}:active"
     monkeypatch.setattr(api, "ACTIVE_NAMESPACE_KEY", active_key)
     monkeypatch.setattr(online, "ACTIVE_NAMESPACE_KEY", active_key)
+    monkeypatch.setattr(online, "DEMO_GENERATIONS_KEY", f"feature-replay:{namespace}:generations")
     Replay(Store(redis_client, namespace), [Order("old", "alice", 0, 0, 9)]).advance(0)
     redis_client.set(active_key, namespace)
     at = int(datetime(2011, 1, 31, 11, tzinfo=UTC).timestamp())
@@ -395,6 +396,53 @@ def test_stale_activation_keeps_winner(
     assert second.active_namespace() == namespace.encode()
     second.activate(second.active_namespace())
     assert first.active_namespace() == second.namespace.encode()
+
+
+def test_prune_only_retires_old_managed_inactive_generations(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, suffix in (
+        ("ACTIVE_NAMESPACE_KEY", "active"),
+        ("DEMO_GENERATIONS_KEY", "generations"),
+        ("RETIRED_GENERATIONS_KEY", "retired"),
+    ):
+        monkeypatch.setattr(online, name, f"feature-replay:{namespace}:{suffix}")
+
+    def publish(suffix: str, completed: int | None) -> Replay:
+        store = Store(redis_client, f"{namespace}-{suffix}")
+        replay = Replay(store, [Order("one", "alice", 1, 1, 100)])
+        replay.advance(0)
+        store.activate(store.active_namespace(), demo_completed_at=completed)
+        return replay
+
+    stale = publish("stale", 1)
+    old = publish("old", 2)
+    pending = publish("pending", 3)
+    newest = publish("newest", 4)
+    unmanaged = publish("unmanaged", None)
+
+    def interrupt(phase: str, offset: int) -> None:
+        raise RuntimeError("paused")
+
+    with pytest.raises(RuntimeError, match="paused"):
+        pending.advance(1, on_order=interrupt)
+
+    assert prune.prune(redis_client, keep=1) == [old.store.namespace, stale.store.namespace]
+    assert old.store.read("alice") is not None
+    old.store.activate(old.store.active_namespace())
+    assert prune.prune(redis_client, keep=1, apply=True) == [stale.store.namespace]
+    assert old.store.read("alice") is not None
+    assert newest.store.read("alice") is not None
+    assert unmanaged.store.read("alice") is not None
+    pending.advance(1)
+    assert pending.store.read("alice") is not None
+    assert stale.store.read("alice") is None
+    with pytest.raises(ValueError, match="retired"):
+        Replay(stale.store, stale.orders)
+    with pytest.raises(ResponseError, match="no longer bound"):
+        stale.advance(2)
+    with pytest.raises(ReplayUnavailable):
+        stale.store.activate(stale.store.active_namespace())
 
 
 def _get_customer(app: FastAPI, customer_id: str) -> httpx.Response:

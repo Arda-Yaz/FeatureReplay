@@ -139,6 +139,8 @@ uv run --locked python -m feature_replay.worker data/<history>.parquet \
   --namespace my-replay --as-of 2011-12-10T11:00:00Z --publish
 ```
 
+To preview cleanup of old demo snapshots, run `uv run --locked python -m feature_replay.prune --keep 3`. Add `--apply` to retire the listed Redis snapshots. The command protects the live namespace, pending replays, and namespaces that the demo never registered. Retired names cannot be reused. Files under `artifacts/runs/` stay available.
+
 Each demo prints its output directory under `artifacts/runs/<id>/`. A failed check leaves its report and diagnostics there. An exception leaves any completed files and an `error.json` with the reason. After a successful run, `artifacts/latest-success.txt` contains the relative path to that run. Read the marker once and use that directory when you need several files from the same run.
 
 Verify the checksums and prediction rows of a completed run with `uv run --locked python -m feature_replay.artifacts verify artifacts/runs/<id>`. Runs created before the artifact inventory was introduced have no checksums to verify.

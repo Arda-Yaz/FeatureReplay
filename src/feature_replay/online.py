@@ -13,8 +13,13 @@ from redis.exceptions import ResponseError
 from .contracts import DAY, FEATURE_VERSION, Features, Order, Snapshot
 
 ACTIVE_NAMESPACE_KEY = "feature-replay:active-namespace"
+DEMO_GENERATIONS_KEY = "feature-replay:demo-generations"
+RETIRED_GENERATIONS_KEY = "feature-replay:retired-generations"
 
 _BIND = """
+if redis.call('SISMEMBER', KEYS[2], ARGV[2]) == 1 then
+    return redis.error_reply('namespace has been retired')
+end
 local previous = redis.call('HGET', KEYS[1], 'stream')
 if previous and previous ~= ARGV[1] then
     return redis.error_reply('namespace already belongs to a different stream')
@@ -23,6 +28,9 @@ redis.call('HSET', KEYS[1], 'stream', ARGV[1])
 """
 
 _BEGIN = """
+if redis.call('HEXISTS', KEYS[1], 'stream') == 0 then
+    return redis.error_reply('namespace is no longer bound to a stream')
+end
 local published = redis.call('HGET', KEYS[1], 'as_of')
 if published and tonumber(published) > tonumber(ARGV[1]) then
     return redis.error_reply('replay clock cannot move backwards')
@@ -115,7 +123,25 @@ if redis.call('HEXISTS', KEYS[2], 'as_of') == 0
     or redis.call('HEXISTS', KEYS[2], 'pending') == 1 then
     return 0
 end
+if ARGV[3] ~= '' then
+    redis.call('ZADD', KEYS[3], 'NX', ARGV[3], ARGV[1])
+end
 redis.call('SET', KEYS[1], ARGV[1])
+return 1
+"""
+
+_RETIRE_DEMO = """
+local namespace, keep = ARGV[1], tonumber(ARGV[2])
+local rank = redis.call('ZREVRANK', KEYS[2], namespace)
+if not rank or rank < keep or redis.call('GET', KEYS[1]) == namespace
+    or redis.call('HEXISTS', KEYS[4], 'pending') == 1 then
+    return 0
+end
+if ARGV[3] == 'apply' then
+    redis.call('SADD', KEYS[3], namespace)
+    redis.call('ZREM', KEYS[2], namespace)
+    redis.call('UNLINK', unpack(KEYS, 4))
+end
 return 1
 """
 
@@ -192,15 +218,38 @@ class Store:
     def active_namespace(self) -> bytes | str | None:
         return cast("bytes | str | None", self.client.get(ACTIVE_NAMESPACE_KEY))
 
-    def activate(self, expected: bytes | str | None) -> None:
+    def activate(
+        self, expected: bytes | str | None, *, demo_completed_at: int | None = None
+    ) -> None:
         result = self._activate(
-            keys=[ACTIVE_NAMESPACE_KEY, self._keys[0]],
-            args=[self.namespace, expected or ""],
+            keys=[ACTIVE_NAMESPACE_KEY, self._keys[0], DEMO_GENERATIONS_KEY],
+            args=[
+                self.namespace,
+                expected or "",
+                "" if demo_completed_at is None else demo_completed_at,
+            ],
         )
         if result == -1:
             raise PublicationConflict("Active namespace changed during replay")
         if result != 1:
             raise ReplayUnavailable("Cannot activate a namespace without a published snapshot")
+
+    def retire_demo(self, keep: int, *, apply: bool = False) -> bool:
+        if keep < 0:
+            raise ValueError("keep must be nonnegative")
+        retire = self.client.register_script(_RETIRE_DEMO)
+        return (
+            retire(
+                keys=[
+                    ACTIVE_NAMESPACE_KEY,
+                    DEMO_GENERATIONS_KEY,
+                    RETIRED_GENERATIONS_KEY,
+                    *self._keys,
+                ],
+                args=[self.namespace, keep, "apply" if apply else "preview"],
+            )
+            == 1
+        )
 
     def checkpoint(self) -> int:
         """Return the offset of the next order in this namespace's input stream."""
@@ -270,7 +319,10 @@ class Replay:
             stream.update(b"\n")
             stream.update(json.dumps([order.order_id, payload]).encode("utf-8"))
         try:
-            store._bind(keys=store._keys[:1], args=[stream.hexdigest()])
+            store._bind(
+                keys=[store._keys[0], RETIRED_GENERATIONS_KEY],
+                args=[stream.hexdigest(), store.namespace],
+            )
         except ResponseError as error:
             raise ValueError(str(error)) from error
 

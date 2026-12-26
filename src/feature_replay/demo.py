@@ -336,7 +336,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         write_json(output / "manifest.json", manifest)
         if passed:
             httpx.get(f"{args.api_url.rstrip('/')}/healthz", timeout=5.0).raise_for_status()
-            clean.activate(previous)
+            clean.activate(previous, demo_completed_at=time.time_ns() // 1_000_000)
             published = True
         print(f"\nPredictions                 {len(rows):,}")
         print(f"Rows affected               {leakage_result['affected_rows']:,}")
