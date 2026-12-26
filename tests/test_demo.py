@@ -7,6 +7,21 @@ import pytest
 from feature_replay import demo
 
 
+def test_build_fingerprints_track_source_and_lockfile(tmp_path: Path) -> None:
+    package = tmp_path / "package"
+    package.mkdir()
+    source = package / "main.py"
+    lock = tmp_path / "uv.lock"
+    source.write_text("old", encoding="utf-8")
+    assert demo.build_fingerprints(package, lock)["lockfile_sha256"] is None
+    lock.write_text("locked", encoding="utf-8")
+    before = demo.build_fingerprints(package, lock)
+    source.write_text("new", encoding="utf-8")
+    after = demo.build_fingerprints(package, lock)
+    assert before["source_sha256"] != after["source_sha256"]
+    assert before["lockfile_sha256"] == after["lockfile_sha256"]
+
+
 def test_demo_retains_successful_and_failed_attempts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

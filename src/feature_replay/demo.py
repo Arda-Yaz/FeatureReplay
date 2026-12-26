@@ -70,6 +70,19 @@ def git_sha() -> str | None:
     return None
 
 
+def build_fingerprints(package: Path, lockfile: Path) -> dict[str, str | None]:
+    source = hashlib.sha256()
+    for path in sorted(package.rglob("*.py")):
+        with path.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        source.update(f"{path.relative_to(package).as_posix()}\0{digest}\n".encode())
+    lock_digest = None
+    if lockfile.is_file():
+        with lockfile.open("rb") as file:
+            lock_digest = hashlib.file_digest(file, "sha256").hexdigest()
+    return {"source_sha256": source.hexdigest(), "lockfile_sha256": lock_digest}
+
+
 def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -199,6 +212,14 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         "delay_profile": args.profile,
         "feature_contract_version": FEATURE_VERSION,
         "git_commit": git_sha(),
+        "build": build_fingerprints(
+            Path(__file__).resolve().parent,
+            Path(
+                os.getenv(
+                    "FEATURE_REPLAY_LOCKFILE", Path(__file__).resolve().parents[2] / "uv.lock"
+                )
+            ),
+        ),
     }
     write_json(output / "manifest.json", manifest)
     rows = sorted(evaluate(path), key=lambda row: (row.as_of, row.customer_id))
