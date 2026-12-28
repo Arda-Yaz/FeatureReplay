@@ -82,3 +82,41 @@ def test_csv_import_preserves_ids_arrivals_and_existing_output(tmp_path: Path) -
     with pytest.raises(ValueError, match="line 2: An order cannot arrive before"):
         import_orders(source, output)
     assert output.read_bytes() == original
+
+
+def test_batch_lookup_preserves_request_order_and_prior_output(tmp_path: Path) -> None:
+    orders = tmp_path / "orders.parquet"
+    requests = tmp_path / "requests.csv"
+    output = tmp_path / "results.jsonl"
+    write_orders(orders, [Order("late", "001", 36000, 43200, 500)])
+    valid = (
+        "customer_id,as_of\n"
+        "001,1970-01-01T12:00:00Z\n"
+        "missing,1970-01-01T11:00:00Z\n"
+        "001,1970-01-01T12:00:00Z\n"
+        "001,1970-01-01T11:00:00Z\n"
+    )
+    requests.write_text(valid, encoding="utf-8")
+    command = [
+        sys.executable,
+        "-m",
+        "feature_replay.lookup",
+        str(orders),
+        "--requests",
+        str(requests),
+        "--output",
+        str(output),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    original = output.read_bytes()
+    rows = [json.loads(line) for line in original.splitlines()]
+    assert [row["customer_id"] for row in rows] == ["001", "missing", "001", "001"]
+    assert [row["features"]["orders_7d"] for row in rows] == [1, 0, 1, 0]
+    assert rows[0] == rows[2]
+
+    requests.write_text(valid + "001,invalid\n", encoding="utf-8")
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert "line 6" in result.stderr
+    assert output.read_bytes() == original

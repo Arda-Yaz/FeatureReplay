@@ -139,6 +139,8 @@ uv run --locked python -m feature_replay.lookup data/<history>.parquet \
 
 ## Replay and recovery
 
+For a batch of historical lookups, use `uv run --locked python -m feature_replay.lookup orders.parquet --requests requests.csv --output results.jsonl`. The request CSV starts with `customer_id,as_of`. The output contains one JSON object per request, in the original order, including repeated requests.
+
 Use `uv run --locked python -m feature_replay.worker --namespace my-replay --status` to read progress. The JSON includes the stream identity, published clock, pending target, and next delivery offset. An unknown namespace returns `"replay": null`.
 
 Add `--preview` to an advance command to count eligible deliveries, distinct new orders, and existing rolling-window contributions that would expire. The preview does not write to Redis. If an advance is pending, preview that target first.
