@@ -131,6 +131,9 @@ def test_unpublished_advance_resumes(
     with pytest.raises(RuntimeError, match="worker stopped"):
         replay.advance(0, on_order=interrupt)
     assert store.checkpoint() == expected_offset
+    status = store.status()
+    assert status is not None
+    assert (status.as_of, status.pending, status.next_offset) == (-1, 0, expected_offset)
     assert store.read("alice") is None
     with pytest.raises(ReplayUnavailable):
         store.read_many(["alice"])
@@ -138,6 +141,11 @@ def test_unpublished_advance_resumes(
     Replay(reference, orders).advance(42)
     assert store.read("alice") == Snapshot("alice", 42, Features(2, 3, 42))
     assert store.digest() == reference.digest()
+
+
+def test_status_does_not_bind_unknown_namespace(redis_client: Redis, namespace: str) -> None:
+    assert Store(redis_client, namespace).status() is None
+    assert not list(redis_client.scan_iter(match=f"feature-replay:{namespace}:*"))
 
 
 def test_duplicates_and_namespace_binding(

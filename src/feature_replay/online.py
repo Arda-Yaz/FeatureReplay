@@ -5,6 +5,7 @@ import json
 import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import cast
 
 from redis import Redis
@@ -196,6 +197,26 @@ class PublicationConflict(RuntimeError):
     """Another publisher changed the active namespace."""
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayStatus:
+    stream: str
+    as_of: int | None
+    pending: int | None
+    next_offset: int
+
+
+def _replay_status(fields: Sequence[bytes | str | None]) -> ReplayStatus | None:
+    stream, as_of, pending, offset = fields
+    if stream is None:
+        return None
+    return ReplayStatus(
+        _as_text(stream),
+        None if as_of is None else int(as_of),
+        None if pending is None else int(pending),
+        int(offset or 0),
+    )
+
+
 class Store:
     def __init__(self, client: Redis, namespace: str) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", namespace):
@@ -255,6 +276,13 @@ class Store:
         """Return the offset of the next order in this namespace's input stream."""
         value = cast("bytes | str | None", self.client.hget(self._keys[0], "next_offset"))
         return int(value or 0)
+
+    def status(self) -> ReplayStatus | None:
+        fields = cast(
+            "list[bytes | str | None]",
+            self.client.hmget(self._keys[0], ["stream", "as_of", "pending", "next_offset"]),
+        )
+        return _replay_status(fields)
 
     def read(self, customer_id: str) -> Snapshot | None:
         result = self._read(keys=self._keys[:4], args=[customer_id])

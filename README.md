@@ -130,6 +130,8 @@ uv run --locked python -m feature_replay.lookup data/<history>.parquet \
 
 ## Replay and recovery
 
+Use `uv run --locked python -m feature_replay.worker --namespace my-replay --status` to read progress. The JSON includes the stream identity, published clock, pending target, and next delivery offset. An unknown namespace returns `"replay": null`.
+
 The worker sorts the immutable Parquet history by arrival time and order ID. It expires rolling-window contributions by event time, including when there are no new orders. Each Redis Lua update records the event, deduplicates by order ID, and advances the input checkpoint atomically. The worker publishes the clock after processing all eligible arrivals and expirations. A worker restart resumes a pending clock advance at the recorded offset. A different input history requires a fresh namespace. Redis uses an append-only file in a named volume, and an empty store can be rebuilt from Parquet.
 
 With Redis available, you can advance an existing Parquet history independently of the demo. Use the same file and namespace for subsequent forward advances or retries. Add `--publish` to route the live API to that namespace after the advance completes.
