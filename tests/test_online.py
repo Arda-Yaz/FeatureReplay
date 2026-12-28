@@ -143,6 +143,35 @@ def test_unpublished_advance_resumes(
     assert store.digest() == reference.digest()
 
 
+def test_resume_after_first_expiration_batch(
+    redis_client: Redis, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = Store(redis_client, namespace)
+    clean = Store(redis_client, f"{namespace}-clean")
+    orders = [Order(str(index), "alice", 0, 0, 5) for index in range(300)]
+    replay = Replay(store, orders)
+    reference = Replay(clean, orders)
+    replay.advance(0)
+    reference.advance(0)
+    expire = store._expire
+
+    for target in (7 * DAY, 30 * DAY):
+
+        def interrupt(**kwargs: object) -> None:
+            assert expire(**kwargs) == 256
+            raise RuntimeError("paused during expiry")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "_expire", interrupt)
+            with pytest.raises(RuntimeError, match="paused during expiry"):
+                replay.advance(target)
+        assert store.checkpoint() == 300
+        assert store.read("alice") is None
+        Replay(store, orders).advance(target)
+        reference.advance(target)
+        assert store.digest() == clean.digest()
+
+
 def test_status_does_not_bind_unknown_namespace(redis_client: Redis, namespace: str) -> None:
     assert Store(redis_client, namespace).status() is None
     assert not list(redis_client.scan_iter(match=f"feature-replay:{namespace}:*"))
