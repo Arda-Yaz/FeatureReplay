@@ -123,6 +123,13 @@ An order must satisfy both `event_time <= as_of` and `available_at <= as_of`. A 
 
 ### Look up historical features
 
+Import your own order history with `uv run --locked python -m feature_replay.import_orders orders.csv orders.parquet`. Use the following header and supply whole-second timestamps with explicit offsets. IDs stay as text, and the arrival times you supply are preserved.
+
+```csv
+order_id,customer_id,event_time,available_at,amount_pence
+0001,0042,2010-12-01T10:00:00Z,2010-12-01T12:00:00Z,500
+```
+
 Query a prepared order history at any prediction time, without starting Redis. Supply a whole-second timestamp with a UTC offset or `Z`. The command writes one JSON object with the customer ID, prediction time in UTC, and feature values.
 
 ```sh

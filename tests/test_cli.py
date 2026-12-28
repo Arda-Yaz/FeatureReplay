@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from feature_replay.contracts import Order
-from feature_replay.data import write_orders
+from feature_replay.data import read_orders, write_orders
+from feature_replay.import_orders import FIELDS, import_orders
 
 
 def _lookup(path: Path, customer: str, as_of: str) -> subprocess.CompletedProcess[str]:
@@ -64,3 +65,20 @@ def test_historical_lookup_rejects_timestamp_without_offset(tmp_path: Path) -> N
     assert result.returncode == 2
     assert not result.stdout
     assert "use an ISO 8601 timestamp with a timezone and whole seconds" in result.stderr
+
+
+def test_csv_import_preserves_ids_arrivals_and_existing_output(tmp_path: Path) -> None:
+    source, output = tmp_path / "orders.csv", tmp_path / "orders.parquet"
+    heading = ",".join(FIELDS) + "\n"
+    valid = "0001,0042,1970-01-01T10:00:00Z,1970-01-01T13:00:00+01:00,500\n"
+    source.write_text(heading + valid * 2, encoding="utf-8")
+    assert import_orders(source, output) == 1
+    assert read_orders(output) == [Order("0001", "0042", 36000, 43200, 500)]
+    original = output.read_bytes()
+    source.write_text(heading + valid + valid.replace("500", "501"), encoding="utf-8")
+    with pytest.raises(ValueError, match="line 3: conflicting duplicate order 0001"):
+        import_orders(source, output)
+    source.write_text(heading + valid.replace("13:00", "10:00"), encoding="utf-8")
+    with pytest.raises(ValueError, match="line 2: An order cannot arrive before"):
+        import_orders(source, output)
+    assert output.read_bytes() == original
