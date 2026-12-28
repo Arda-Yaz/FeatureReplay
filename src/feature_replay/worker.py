@@ -18,7 +18,9 @@ def main() -> None:
     parser.add_argument("orders", type=Path, nargs="?")
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--as-of", type=parse_timestamp)
-    parser.add_argument("--status", action="store_true", help="Read replay progress as JSON")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--status", action="store_true", help="Read replay progress as JSON")
+    mode.add_argument("--preview", action="store_true", help="Preview an advance as JSON")
     parser.add_argument("--publish", action="store_true", help="Route the live API to this replay")
     parser.add_argument(
         "--redis-url",
@@ -40,6 +42,15 @@ def main() -> None:
             return
         if args.orders is None or args.as_of is None:
             parser.error("orders and --as-of are required to advance")
+        if args.preview:
+            if args.publish:
+                parser.error("--preview cannot be combined with --publish")
+            try:
+                plan = store.preview(read_orders(args.orders), args.as_of)
+            except ValueError as error:
+                parser.exit(1, f"{error}\n")
+            print(json.dumps(plan))
+            return
         previous = store.active_namespace() if args.publish else None
         Replay(store, read_orders(args.orders)).advance(args.as_of)
         if args.publish:

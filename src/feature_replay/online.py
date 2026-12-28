@@ -284,6 +284,38 @@ class Store:
         )
         return _replay_status(fields)
 
+    def preview(self, orders: Sequence[Order], as_of: int) -> dict[str, int]:
+        ordered = sorted(orders, key=lambda order: (order.available_at, order.order_id))
+        identity = _stream_identity(ordered, [_payload(order) for order in ordered])
+        with self.client.pipeline() as pipe:
+            pipe.hmget(self._keys[0], ["stream", "as_of", "pending", "next_offset"])
+            pipe.zcount(self._keys[5], "-inf", as_of)
+            pipe.zcount(self._keys[6], "-inf", as_of)
+            pipe.sismember(RETIRED_GENERATIONS_KEY, self.namespace)
+            fields, count_expirations, spend_expirations, retired = pipe.execute()
+        if retired:
+            raise ValueError("namespace has been retired")
+        status = _replay_status(fields)
+        offset = 0
+        if status is not None:
+            if status.stream != identity:
+                raise ValueError("namespace already belongs to a different stream")
+            if status.as_of is not None and status.as_of > as_of:
+                raise ValueError("replay clock cannot move backwards")
+            if status.pending is not None and status.pending != as_of:
+                raise ValueError("preview the pending target before a subsequent advance")
+            offset = status.next_offset
+        end = bisect_right(ordered, as_of, key=lambda order: order.available_at)
+        seen = {order.order_id for order in ordered[:offset]}
+        new = {order.order_id for order in ordered[offset:end]} - seen
+        return {
+            "as_of": as_of,
+            "deliveries": end - offset,
+            "new_orders": len(new),
+            "count_expirations": count_expirations,
+            "spend_expirations": spend_expirations,
+        }
+
     def read(self, customer_id: str) -> Snapshot | None:
         result = self._read(keys=self._keys[:4], args=[customer_id])
         if result is None:
@@ -333,23 +365,28 @@ def _payload(order: Order) -> str:
     )
 
 
+def _stream_identity(orders: Sequence[Order], payloads: Sequence[str]) -> str:
+    stream = hashlib.sha256(str(FEATURE_VERSION).encode("utf-8"))
+    seen: dict[str, str] = {}
+    for order, payload in zip(orders, payloads, strict=True):
+        if seen.setdefault(order.order_id, payload) != payload:
+            raise ValueError(f"conflicting duplicate order {order.order_id}")
+        stream.update(b"\n")
+        stream.update(json.dumps([order.order_id, payload]).encode("utf-8"))
+    return stream.hexdigest()
+
+
 class Replay:
     def __init__(self, store: Store, orders: Sequence[Order]) -> None:
         self.store = store
         self.orders = sorted(orders, key=lambda order: (order.available_at, order.order_id))
         self._arrivals = [order.available_at for order in self.orders]
         self._payloads = [_payload(order) for order in self.orders]
-        stream = hashlib.sha256(str(FEATURE_VERSION).encode("utf-8"))
-        seen: dict[str, str] = {}
-        for order, payload in zip(self.orders, self._payloads, strict=True):
-            if seen.setdefault(order.order_id, payload) != payload:
-                raise ValueError(f"conflicting duplicate order {order.order_id}")
-            stream.update(b"\n")
-            stream.update(json.dumps([order.order_id, payload]).encode("utf-8"))
+        stream = _stream_identity(self.orders, self._payloads)
         try:
             store._bind(
                 keys=[store._keys[0], RETIRED_GENERATIONS_KEY],
-                args=[stream.hexdigest(), store.namespace],
+                args=[stream, store.namespace],
             )
         except ResponseError as error:
             raise ValueError(str(error)) from error

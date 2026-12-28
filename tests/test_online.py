@@ -148,6 +148,30 @@ def test_status_does_not_bind_unknown_namespace(redis_client: Redis, namespace: 
     assert not list(redis_client.scan_iter(match=f"feature-replay:{namespace}:*"))
 
 
+def test_preview_reports_idle_expirations_without_writes(
+    redis_client: Redis, namespace: str
+) -> None:
+    store = Store(redis_client, namespace)
+    order = Order("one", "alice", 0, 0, 100)
+    orders = [order, order]
+    assert store.preview(orders, 0)["deliveries"] == 2
+    assert store.preview(orders, 0)["new_orders"] == 1
+    assert store.status() is None
+    replay = Replay(store, orders)
+    replay.advance(0)
+    before = store.digest()
+    assert store.preview(orders, 30 * DAY) == {
+        "as_of": 30 * DAY,
+        "deliveries": 0,
+        "new_orders": 0,
+        "count_expirations": 1,
+        "spend_expirations": 1,
+    }
+    assert store.digest() == before
+    replay.advance(30 * DAY)
+    assert store.read("alice") == Snapshot("alice", 30 * DAY, Features(0, 0, 30 * DAY))
+
+
 def test_duplicates_and_namespace_binding(
     redis_client: Redis, namespace: str, tmp_path: Path
 ) -> None:
