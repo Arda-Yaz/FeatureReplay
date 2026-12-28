@@ -25,6 +25,8 @@ docker compose down
 
 ## Measured leakage
 
+Run `uv run --locked python -m feature_replay.demo --offline-only` for DuckDB leakage analysis without Redis or HTTP. The printed run directory contains the prediction export, leakage examples and report. The report identifies which checks were skipped. The live snapshot and latest full-run artifacts stay available.
+
 The default profile with seed 42 retained 397,884 of 541,909 invoice lines, producing 18,532 orders from 4,338 customers.
 
 | Experiment | Predictions | Affected | Rate |

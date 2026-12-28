@@ -210,7 +210,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"Run artifacts: {output}", flush=True)
     try:
         result = _run_experiment(args, output)
-        if result == 0:
+        if result == 0 and not getattr(args, "offline_only", False):
             _publish_artifacts(root, output)
         return result
     except (Exception, KeyboardInterrupt) as error:
@@ -219,6 +219,7 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_experiment(args: argparse.Namespace, output: Path) -> int:
+    offline_only = getattr(args, "offline_only", False)
     print("Preparing UCI Online Retail and evaluating historical features…", flush=True)
     path, metadata = prepare(args.data, args.profile, args.seed)
     control_path, _ = prepare(args.data, "no-delay", args.seed)
@@ -226,6 +227,7 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         data_version = hashlib.file_digest(file, "sha256").hexdigest()
     manifest = {
         "dataset": metadata,
+        "run_mode": "offline" if offline_only else "full",
         "dataset_version": data_version,
         "delay_seed": args.seed,
         "delay_profile": args.profile,
@@ -272,6 +274,20 @@ def _run_experiment(args: argparse.Namespace, output: Path) -> int:
         raise ValueError("The experiment produced no predictions or no orders")
     if not control_result["prediction_rows"]:
         raise ValueError("The no-delay control produced no predictions")
+    if offline_only:
+        passed = control_result["affected_rows"] == 0
+        write_json(
+            output / "report.json",
+            {
+                "leakage": leakage_result,
+                "skipped_checks": ["redis", "http", "recovery", "benchmark"],
+                "passed": passed,
+            },
+        )
+        manifest["artifacts"] = inventory(output, len(rows), offline=True)
+        write_json(output / "manifest.json", manifest)
+        print(f"Offline predictions: {len(rows):,}. Affected: {leakage_result['affected_rows']:,}.")
+        return 0 if passed else 1
     customers = sorted({order.customer_id for order in orders})
     final_at = max(rows[-1].as_of, max(order.available_at for order in orders))
     client = Redis.from_url(args.redis_url, socket_timeout=5.0)
@@ -388,6 +404,9 @@ def main() -> int:
         "--profile", choices=["default", "no-delay", "heavy-tail"], default="default"
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--offline-only", action="store_true", help="Run leakage analysis without Redis or HTTP"
+    )
     parser.add_argument(
         "--benchmark-connection-mode",
         choices=CONNECTION_MODES,

@@ -20,6 +20,9 @@ ARTIFACT_FILES = (
     "predictions.csv.gz",
 )
 INVENTORY_VERSION = 1
+OFFLINE_ARTIFACT_FILES = tuple(
+    name for name in ARTIFACT_FILES if name not in {"benchmark.json", "parity_mismatches.csv"}
+)
 
 
 def _digest(path: Path) -> str:
@@ -27,11 +30,12 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def inventory(run: Path, prediction_rows: int) -> dict[str, Any]:
+def inventory(run: Path, prediction_rows: int, *, offline: bool = False) -> dict[str, Any]:
+    files = OFFLINE_ARTIFACT_FILES if offline else ARTIFACT_FILES
     return {
         "schema_version": INVENTORY_VERSION,
         "prediction_rows": prediction_rows,
-        "sha256": {name: _digest(run / name) for name in ARTIFACT_FILES if name != "manifest.json"},
+        "sha256": {name: _digest(run / name) for name in files if name != "manifest.json"},
     }
 
 
@@ -47,13 +51,15 @@ def read_object(path: Path) -> dict[str, Any]:
 
 def verify(run: Path) -> None:
     manifest = run / "manifest.json"
-    record = read_object(manifest).get("artifacts")
+    metadata = read_object(manifest)
+    record = metadata.get("artifacts")
     if not isinstance(record, dict) or record.get("schema_version") != INVENTORY_VERSION:
         raise ValueError(f"{manifest}: missing or unsupported artifact inventory")
     checksums = record.get("sha256")
     if not isinstance(checksums, dict):
         raise ValueError(f"{manifest}: missing artifact checksums")
-    for name in ARTIFACT_FILES:
+    files = OFFLINE_ARTIFACT_FILES if metadata.get("run_mode") == "offline" else ARTIFACT_FILES
+    for name in files:
         if name == "manifest.json":
             continue
         path = run / name
@@ -87,7 +93,10 @@ def verify(run: Path) -> None:
 def compare(before: Path, after: Path) -> dict[str, Any]:
     manifests = [read_object(run / "manifest.json") for run in (before, after)]
     reports = [read_object(run / "report.json") for run in (before, after)]
-    benchmarks = [read_object(run / "benchmark.json") for run in (before, after)]
+    benchmarks = [
+        {} if manifest.get("run_mode") == "offline" else read_object(run / "benchmark.json")
+        for run, manifest in zip((before, after), manifests, strict=True)
+    ]
     warnings = []
     if any(
         manifests[0].get(field) != manifests[1].get(field)

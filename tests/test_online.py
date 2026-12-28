@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 from redis import Redis
 from redis.exceptions import ConnectionError, ResponseError
 
-from feature_replay import api, demo, online, prune
+from feature_replay import api, artifacts, demo, online, prune
 from feature_replay.api import create_app
 from feature_replay.contracts import DAY, Features, Order, Snapshot
 from feature_replay.data import read_orders, write_orders
@@ -433,6 +433,22 @@ def test_demo_keeps_previous_api_snapshot_until_success(
         try:
             assert demo.run(args) == 0
             assert httpx.get(public + path).json()["features"]["spend_30d_pence"] == 50
+            full = artifacts.read_object(args.artifacts / "report.json")
+            marker = (args.artifacts / "latest-success.txt").read_text(encoding="utf-8")
+            args.offline_only = True
+            args.redis_url = "invalid redis URL"
+            args.api_url = "invalid HTTP URL"
+            assert demo.run(args) == 0
+            assert (args.artifacts / "latest-success.txt").read_text(encoding="utf-8") == marker
+            (offline_run,) = [
+                path
+                for path in (args.artifacts / "runs").iterdir()
+                if artifacts.read_object(path / "manifest.json")["run_mode"] == "offline"
+            ]
+            artifacts.verify(offline_run)
+            offline = artifacts.read_object(offline_run / "report.json")
+            assert offline["leakage"] == full["leakage"]
+            assert offline["skipped_checks"] == ["redis", "http", "recovery", "benchmark"]
         finally:
             active = redis_client.get(active_key)
             if isinstance(active, bytes) and active.decode() != namespace:
